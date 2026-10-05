@@ -26,8 +26,12 @@ function get_platform() {
 	echo "$PLATFORM"
 }
 
-# set_cross_vars sets a few environment variables used for cross-compiling,
-# based on the architecture specified in $1.
+# set_cross_vars sets a few environment variables used for cross-compiling
+# (against musl libc), based on the architecture specified in $1.
+#
+# It relies on Debian's gcc cross-compilers and musl-dev packages (for each
+# target architecture), and Linux kernel headers available to musl (see
+# Dockerfile).
 function set_cross_vars() {
 	GOARCH="$1" # default, may be overridden below
 	unset GOARM
@@ -66,8 +70,9 @@ function set_cross_vars() {
 		;;
 	esac
 
-	CC="${HOST:+$HOST-}gcc"
-	STRIP="${HOST:+$HOST-}strip"
+	# Use musl, e.g. x86_64-linux-gnu -> x86_64-linux-musl.
+	CC="${HOST}-gcc -specs=/usr/lib/${HOST/-gnu/-musl}/musl-gcc.specs"
+	STRIP="${HOST}-strip"
 
 	export HOST GOARM GOARCH CC STRIP
 }

@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a concurrent modification is now an error. In addition, FIFOs and sockets
   are now copied (previously, they resulted in an error).
 - The 386 release binary is no longer provided. (#5517)
+- The static release binaries are now linked against musl libc instead of
+  glibc, which makes them 6 to 13% smaller, depending on the architecture.
+  (#5517)
 
 [libseccomp 2.6.2]: https://github.com/seccomp/libseccomp/releases/tag/v2.6.2
 [libpathrs 0.2.7]: https://github.com/cyphar/libpathrs/releases/tag/v0.2.7
