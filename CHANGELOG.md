@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   private mount namespace. This is consistent with how `maskedPaths` and
   `readonlyPaths`, which have the same requirement, were already treated.
   (#5371, #5479, #5645)
+- A container configuration which uses `--no-pivot` or sets
+  `linux.rootfsPropagation`, but does not have its own mount namespace, is now
+  refused. Previously, `--no-pivot` resulted in host's `/proc` and `/sys` being
+  unmounted, and `rootfsPropagation` changed the propagation of host mounts.
+  (#5535, #5645)
 
 ## [1.5.3] - 2026-11-12
 
