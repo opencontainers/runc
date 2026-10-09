@@ -1024,6 +1024,15 @@ func (p *initProcess) start() (retErr error) {
 			if err := writeSync(p.comm.syncSockParent, procRun); err != nil {
 				return err
 			}
+		case procRootfsMounted:
+			// Remember the rootfs mount, so it can be unmounted
+			// on container destroy.
+			if sync.Arg == nil {
+				return fmt.Errorf("sync %q is missing an argument", sync.Type)
+			}
+			if err := json.Unmarshal(*sync.Arg, &p.container.rootfsMountID); err != nil {
+				return fmt.Errorf("sync %q passed invalid mount ID arg: %w", sync.Type, err)
+			}
 		case procHooks:
 			// Setup cgroup before prestart hook, so that the prestart hook could apply cgroup permissions.
 			if err := p.manager.Set(p.config.Config.Cgroups.Resources); err != nil {
