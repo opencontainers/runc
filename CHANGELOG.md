@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed ###
+- For a container which does not have its own mount namespace, the container
+  rootfs and all its mounts are now unmounted on container deletion. (#5538)
+
 ## [1.6.0] - 2026-11-27
 
 > All's well that ends well.
