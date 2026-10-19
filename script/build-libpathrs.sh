@@ -108,11 +108,26 @@ function build_libpathrs() {
 		libdir="$native_libdir"
 	fi
 
-	# Install native version for Dockerfile builds.
+	# Rebuild the Rust standard library without backtrace support, to make
+	# the library smaller. This requires the rust-src component, and nightly
+	# Rust or RUSTC_BOOTSTRAP=1. It is done if rust-src is available
+	# (as in Dockerfile).
+	local no_backtrace=(LIBPATHRS_LIBSTD_NO_BACKTRACE=1 RUSTC_BOOTSTRAP=1)
+	local make_flags=()
+	if [ -d "$(rustc --print sysroot)/lib/rustlib/src/rust/library" ]; then
+		make_flags=("${no_backtrace[@]}")
+	fi
+
+	# Install native version for Dockerfile builds. The target is set
+	# explicitly, since it is required to rebuild the standard library.
+	local host_target
+	host_target="$(rustc -vV | sed -n 's/^host: //p')"
 	make \
-		EXTRA_CARGO_FLAGS="${extra_cargo_flags[*]}" \
+		EXTRA_CARGO_FLAGS="${extra_cargo_flags[*]} --target=$host_target" \
+		"${make_flags[@]}" \
 		release
 	./install.sh \
+		--rust-target="$host_target" \
 		--prefix="$dest" \
 		--libdir="$libdir"
 	cargo clean
@@ -133,6 +148,7 @@ function build_libpathrs() {
 		local rust_target="${GOARCH_TO_RUST_TARGET[$go_arch]}"
 		make \
 			EXTRA_CARGO_FLAGS="${extra_cargo_flags[*]} --target=$rust_target" \
+			"${make_flags[@]}" \
 			release
 		./install.sh \
 			--rust-target="$rust_target" \

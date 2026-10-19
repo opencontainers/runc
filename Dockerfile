@@ -1,4 +1,5 @@
 ARG GO_VERSION=1.26
+ARG RUST_VERSION=1.99
 ARG BATS_VERSION=v1.12.0
 ARG LIBSECCOMP_VERSION=2.6.1
 ARG LIBPATHRS_VERSION=0.2.7
@@ -14,7 +15,6 @@ RUN KEYFILE=/usr/share/keyrings/criu-repo-keyring.gpg; \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential \
-        cargo \
         cargo-auditable \
         clang \
         criu \
@@ -28,19 +28,27 @@ RUN KEYFILE=/usr/share/keyrings/criu-repo-keyring.gpg; \
         lld \
         pkg-config \
         python3-minimal \
+        rustup \
         sshfs \
         sudo \
         uidmap \
         iproute2 \
     && apt-get install -y --no-install-recommends \
-        gcc-aarch64-linux-gnu libc-dev-arm64-cross libstd-rust-dev:arm64 \
-        gcc-arm-linux-gnueabi libc-dev-armel-cross libstd-rust-dev:armel \
-        gcc-arm-linux-gnueabihf libc-dev-armhf-cross libstd-rust-dev:armhf \
-        gcc-powerpc64le-linux-gnu libc-dev-ppc64el-cross libstd-rust-dev:ppc64el \
-        gcc-s390x-linux-gnu libc-dev-s390x-cross libstd-rust-dev:s390x \
-        gcc-riscv64-linux-gnu libc-dev-riscv64-cross libstd-rust-dev:riscv64 \
+        gcc-aarch64-linux-gnu libc-dev-arm64-cross \
+        gcc-arm-linux-gnueabi libc-dev-armel-cross \
+        gcc-arm-linux-gnueabihf libc-dev-armhf-cross \
+        gcc-powerpc64le-linux-gnu libc-dev-ppc64el-cross \
+        gcc-s390x-linux-gnu libc-dev-s390x-cross \
+        gcc-riscv64-linux-gnu libc-dev-riscv64-cross \
     && apt-get clean \
     && rm -rf /var/cache/apt /var/lib/apt/lists/* /etc/apt/sources.list.d/*.list
+
+# Install Rust, with standard library sources (used by libpathrs build to
+# rebuild the standard library, see build-libpathrs.sh).
+ARG RUST_VERSION
+RUN rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update \
+        --component rust-src \
+    && rustup default "$RUST_VERSION"
 
 # Add a dummy user for the rootless integration tests. While runC does
 # not require an entry in /etc/passwd to operate, one of the tests uses
