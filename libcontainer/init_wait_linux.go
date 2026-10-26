@@ -6,7 +6,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/opencontainers/runc/libcontainer/system"
+	"github.com/opencontainers/runc/internal/sys"
 )
 
 // errInitDead is returned when "runc init" died before saying what we were
@@ -29,10 +29,10 @@ const initPollTimeoutMs = 100
 // wait(2) nor a pidfd report a zombie leader with live threads either, which
 // leaves /proc/[pid]/stat as the only usable signal.
 func initDead(pid int) bool {
-	stat, err := system.Stat(pid)
+	stat, err := sys.Stat(pid)
 	// Either the process is gone, or its /proc entry is unreadable;
 	// either way, there is nothing left to wait for.
-	return err != nil || stat.State == system.Zombie || stat.State == system.Dead
+	return err != nil || stat.State == sys.Zombie || stat.State == sys.Dead
 }
 
 // checkInitDead is initDead, replaceable by tests.
