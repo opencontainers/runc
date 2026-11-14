@@ -16,7 +16,7 @@ require (
 	github.com/moby/sys/userns v0.2.1
 	github.com/mrunalp/fileutils v0.5.1
 	github.com/opencontainers/cgroups v0.1.0
-	github.com/opencontainers/runtime-spec v1.3.0
+	github.com/opencontainers/runtime-spec v1.3.1-0.20261112175749-f6cd17e3a5f5
 	github.com/opencontainers/selinux v1.15.1
 	github.com/seccomp/libseccomp-golang v0.12.0
 	github.com/sirupsen/logrus v1.10.2
@@ -31,3 +31,5 @@ require (
 	github.com/aperturerobotics/protobuf-go-lite v0.19.0 // indirect
 	github.com/cilium/ebpf v0.17.3 // indirect
 )
+
+replace github.com/opencontainers/runtime-spec => github.com/kolyshkin/runtime-spec v1.0.3-0.20261205092851-80d82a5b2431
