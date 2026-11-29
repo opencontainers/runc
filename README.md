@@ -75,7 +75,7 @@ dependencies like `clang` and `lld`), the following steps are all that are
 really necessary to install libpathrs:
 
 ```sh
-LIBPATHRS_VERSION=0.2.5
+LIBPATHRS_VERSION=0.2.7
 curl -o - -sSL https://github.com/cyphar/libpathrs/releases/download/v${LIBPATHRS_VERSION}/libpathrs-${LIBPATHRS_VERSION}.tar.xz | tar xvfJ -
 cd libpathrs-${LIBPATHRS_VERSION}/
 make release
