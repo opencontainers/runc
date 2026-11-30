@@ -40,6 +40,14 @@ type mountConfig struct {
 	cgroup2Path     string
 	rootlessCgroups bool
 	cgroupns        bool
+	// roMounts are the mounts to be remounted read-only by finalizeRootfs.
+	roMounts []roMount
+}
+
+// roMount is a mount which has to be remounted read-only later.
+type roMount struct {
+	*configs.Mount
+	file *os.File // A handle to the mount.
 }
 
 // mountEntry contains mount data specific to a mount point.
@@ -167,14 +175,14 @@ func setupAndMountToRootfs(pipe *syncSocket, config *configs.Config, mountConfig
 // prepareRootfs sets up the devices, mount points, and filesystems for use
 // inside a new mount namespace. It doesn't set anything as ro. You must call
 // finalizeRootfs after this function to finish setting up the rootfs.
-func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
+func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (_ []roMount, err error) {
 	config := iConfig.Config
 	prepare := prepareRoot
 	if !config.Namespaces.Contains(configs.NEWNS) {
 		prepare = prepareRootInHostMountNS
 	}
 	if err := prepare(config); err != nil {
-		return fmt.Errorf("error preparing rootfs: %w", err)
+		return nil, fmt.Errorf("error preparing rootfs: %w", err)
 	}
 
 	// Pre-open rootfs. NOTE that if we need to re-enable support for mounting
@@ -182,7 +190,7 @@ func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 	// after such mounts.
 	rootFd, err := os.OpenFile(config.Rootfs, unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_PATH, 0)
 	if err != nil {
-		return fmt.Errorf("open rootfs handle: %w", err)
+		return nil, fmt.Errorf("open rootfs handle: %w", err)
 	}
 	defer rootFd.Close()
 
@@ -195,14 +203,14 @@ func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 	}
 	for _, m := range config.Mounts {
 		if err := setupAndMountToRootfs(pipe, config, mountConfig, m); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	setupDev := needsSetupDev(config)
 	if setupDev {
 		if err := doSetupDev(rootFd, config); err != nil {
-			return fmt.Errorf("configuring container /dev: %w", err)
+			return nil, fmt.Errorf("configuring container /dev: %w", err)
 		}
 	}
 
@@ -212,7 +220,7 @@ func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 	// manipulations.
 	// Note that iConfig.Cwd is not guaranteed to exist here.
 	if err := syncParentHooks(pipe); err != nil {
-		return err
+		return nil, err
 	}
 
 	// The reason these operations are done here rather than in finalizeRootfs
@@ -224,14 +232,14 @@ func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 	// operation not being perfectly split).
 
 	if err := unix.Fchdir(int(rootFd.Fd())); err != nil {
-		return &os.PathError{Op: "chdir", Path: config.Rootfs, Err: err}
+		return nil, &os.PathError{Op: "chdir", Path: config.Rootfs, Err: err}
 	}
 
 	if s := iConfig.SpecState; s != nil {
 		s.Pid = unix.Getpid()
 		s.Status = specs.StateCreating
 		if err := iConfig.Config.Hooks.Run(configs.CreateContainer, s); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -243,7 +251,7 @@ func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 		err = chroot()
 	}
 	if err != nil {
-		return fmt.Errorf("error jailing process inside rootfs: %w", err)
+		return nil, fmt.Errorf("error jailing process inside rootfs: %w", err)
 	}
 	rootFd.Close()
 
@@ -255,13 +263,13 @@ func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 	// MS_PRIVATE or MS_SLAVE is skipped as rootfsParentMountPropagation() is already called.
 	if config.RootPropagation != 0 && config.RootPropagation&(unix.MS_PRIVATE|unix.MS_SLAVE) == 0 {
 		if err := mount("", "/", "", uintptr(config.RootPropagation), ""); err != nil {
-			return fmt.Errorf("unable to apply root propagation flags: %w", err)
+			return nil, fmt.Errorf("unable to apply root propagation flags: %w", err)
 		}
 	}
 
 	if setupDev {
 		if err := reOpenDevNull(); err != nil {
-			return fmt.Errorf("error reopening /dev/null inside container: %w", err)
+			return nil, fmt.Errorf("error reopening /dev/null inside container: %w", err)
 		}
 	}
 
@@ -269,24 +277,23 @@ func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 		// Note that spec.Process.Cwd can contain unclean value like  "../../../../foo/bar...".
 		// However, we are safe to call MkDirAll directly because we are in the jail here.
 		if err := os.MkdirAll(cwd, 0o755); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	return nil
+	return mountConfig.roMounts, nil
 }
 
 // finalizeRootfs sets anything to ro if necessary. You must call
 // prepareRootfs first.
-func finalizeRootfs(config *configs.Config) (err error) {
+func finalizeRootfs(config *configs.Config, roMounts []roMount) (err error) {
 	// All tmpfs mounts and /dev were previously mounted as rw
 	// by mountPropagate. Remount them read-only as requested.
-	for _, m := range config.Mounts {
-		if m.IsReadonlyDeferred() {
-			if err := remountReadonly(m); err != nil {
-				return err
-			}
+	for _, m := range roMounts {
+		if err := remountReadonly(m); err != nil {
+			return err
 		}
+		_ = m.file.Close()
 	}
 
 	// set rootfs ( / ) as readonly
@@ -437,7 +444,9 @@ func mountCgroupV2(m mountEntry, c *mountConfig) error {
 	return err
 }
 
-func doTmpfsCopyUp(m mountEntry, mountLabel string) (Err error) {
+// doTmpfsCopyUp mounts a tmpfs with a copy of the contents of the mountpoint.
+// On success, m.dstFile is replaced with a handle to the tmpfs.
+func doTmpfsCopyUp(m *mountEntry, mountLabel string) (Err error) {
 	// Set up a scratch dir for the tmpfs on the host.
 	tmpdir, err := prepareTmp("/tmp")
 	if err != nil {
@@ -477,9 +486,9 @@ func doTmpfsCopyUp(m mountEntry, mountLabel string) (Err error) {
 	// of the new tmpfs. Do not look up tmpDir by its path from now on: it is
 	// in the host's /tmp, which other containers may be able to write to.
 	tmpfs := hostMount.dstFile
-	defer tmpfs.Close()
 	defer func() {
 		if Err != nil {
+			defer tmpfs.Close()
 			if err := utils.WithProcfdFile(tmpfs, func(fd string) error {
 				return unmount(fd, unix.MNT_DETACH)
 			}); err != nil {
@@ -498,14 +507,19 @@ func doTmpfsCopyUp(m mountEntry, mountLabel string) (Err error) {
 		return fmt.Errorf("tmpcopyup: failed to copy %s to %s: %w", m.Destination, tmpDir, err)
 	}
 
-	return utils.WithProcfdFile(m.dstFile, func(dstFd string) error {
+	if err := utils.WithProcfdFile(m.dstFile, func(dstFd string) error {
 		// Now move the mount into the container.
 		src := &mountSource{Type: mountSourcePlain, file: tmpfs}
 		if err := mountViaFds(tmpDir, src, m.Destination, dstFd, "", unix.MS_MOVE, ""); err != nil {
 			return fmt.Errorf("tmpcopyup: failed to move mount: %w", err)
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	_ = m.dstFile.Close()
+	m.dstFile = tmpfs
+	return nil
 }
 
 // copyDir copies the contents of the directory src into the directory dst,
@@ -749,8 +763,24 @@ func (m *mountEntry) createOpenMountpoint(root *os.File) (Err error) {
 	return nil
 }
 
-func mountToRootfs(c *mountConfig, m mountEntry) error {
+func mountToRootfs(c *mountConfig, m mountEntry) (Err error) {
 	defer func() {
+		if Err == nil && m.IsReadonlyDeferred() {
+			if m.Device == "cgroup" {
+				// m.dstFile is underneath the mount.
+				file, err := openMountOver(m.dstFile)
+				_ = m.dstFile.Close()
+				if err != nil {
+					m.dstFile = nil
+					Err = err
+					return
+				}
+				m.dstFile = file
+			}
+			// Keep the handle for finalizeRootfs.
+			c.roMounts = append(c.roMounts, roMount{Mount: m.Mount, file: m.dstFile})
+			return
+		}
 		if m.dstFile != nil {
 			_ = m.dstFile.Close()
 			m.dstFile = nil
@@ -783,7 +813,6 @@ func mountToRootfs(c *mountConfig, m mountEntry) error {
 		if err != nil {
 			return err
 		}
-		defer dstFile.Close()
 		// "proc" and "sys" mounts need special handling (without resolving the
 		// destination) to avoid attacks.
 		m.dstFile = dstFile
@@ -806,7 +835,7 @@ func mountToRootfs(c *mountConfig, m mountEntry) error {
 	case "tmpfs":
 		var err error
 		if m.Extensions&configs.EXT_COPYUP == configs.EXT_COPYUP {
-			err = doTmpfsCopyUp(m, mountLabel)
+			err = doTmpfsCopyUp(&m, mountLabel)
 		} else {
 			err = m.mountPropagate(c.root, mountLabel)
 		}
@@ -1442,7 +1471,25 @@ func readonlyPath(path string) error {
 }
 
 // remountReadonly will remount an existing mount point and ensure that it is read-only.
-func remountReadonly(m *configs.Mount) error {
+//
+// The mount is not looked up by its path, as it can be changed by another
+// container to lead to a different mount. As the container might not have
+// /proc mounted, this uses the current directory rather than /proc/self/fd.
+func remountReadonly(m roMount) (Err error) {
+	cwd, err := os.OpenFile(".", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer cwd.Close()
+	if err := unix.Fchdir(int(m.file.Fd())); err != nil {
+		return &os.PathError{Op: "fchdir", Path: m.Destination, Err: err}
+	}
+	defer func() {
+		if err := unix.Fchdir(int(cwd.Fd())); err != nil && Err == nil {
+			Err = &os.PathError{Op: "fchdir", Path: cwd.Name(), Err: err}
+		}
+	}()
+
 	var (
 		dest  = m.Destination
 		flags = m.Flags
@@ -1455,7 +1502,7 @@ func remountReadonly(m *configs.Mount) error {
 		// nosuid, etc.). So, let's use that case so that we can do
 		// this re-mount without failing in a userns.
 		flags |= unix.MS_REMOUNT | unix.MS_BIND | unix.MS_RDONLY
-		if err := mount("", dest, "", uintptr(flags), ""); err != nil {
+		if err := mountViaFds("", nil, dest, ".", "", uintptr(flags), ""); err != nil {
 			if errors.Is(err, unix.EBUSY) {
 				time.Sleep(100 * time.Millisecond)
 				continue
