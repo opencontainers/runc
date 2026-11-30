@@ -88,7 +88,7 @@ func (l *linuxStandardInit) Init() error {
 	// initialises the labeling system
 	selinux.GetEnabled()
 
-	err := prepareRootfs(l.pipe, l.config)
+	roMounts, err := prepareRootfs(l.pipe, l.config)
 	if err != nil {
 		return err
 	}
@@ -113,7 +113,7 @@ func (l *linuxStandardInit) Init() error {
 
 	// Finish the rootfs setup.
 	if l.config.Config.Namespaces.Contains(configs.NEWNS) {
-		if err := finalizeRootfs(l.config.Config); err != nil {
+		if err := finalizeRootfs(l.config.Config, roMounts); err != nil {
 			return err
 		}
 	}
