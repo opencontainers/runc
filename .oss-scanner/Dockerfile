@@ -37,6 +37,7 @@ RUN KEYFILE=/usr/share/keyrings/criu-repo-keyring.gpg; \
         pkg-config \
         podman \
         python3-minimal \
+        rust-src \
         strace \
         sudo \
         uidmap \
