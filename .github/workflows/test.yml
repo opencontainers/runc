@@ -253,6 +253,8 @@ jobs:
       matrix:
         # A failure in fedora-rawhide should not block merging PRs
         template: [almalinux-8, almalinux-9, centos-stream-10, fedora, experimental/fedora-rawhide]
+        # Root and rootless tests are run in separate jobs to save time.
+        mode: [root, rootless]
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -298,20 +300,24 @@ jobs:
     # NOTE the execution environment lacks a terminal, needed for
     # some integration tests. So we use `ssh -tt` command to fake a terminal.
     - name: "Run unit tests"
+      if: ${{ matrix.mode == 'root' }}
       run: ssh -tt lima-default sudo -i make -C /tmp/runc localunittest
 
     - name: "Run integration tests (systemd driver)"
+      if: ${{ matrix.mode == 'root' }}
       run: ssh -tt lima-default sudo -i make -C /tmp/runc localintegration RUNC_USE_SYSTEMD=yes
 
     - name: "Run integration tests (fs driver)"
+      if: ${{ matrix.mode == 'root' }}
       run: ssh -tt lima-default sudo -i make -C /tmp/runc localintegration
 
     - name: "Run integration tests (systemd driver, rootless)"
       # Needs cgroup v2
-      if: ${{ matrix.template != 'almalinux-8' }}
+      if: ${{ matrix.mode == 'rootless' && matrix.template != 'almalinux-8' }}
       run: ssh -tt lima-default sudo -i make -C /tmp/runc localrootlessintegration RUNC_USE_SYSTEMD=yes
 
     - name: "Run integration tests (fs driver, rootless)"
+      if: ${{ matrix.mode == 'rootless' }}
       run: ssh -tt lima-default sudo -i make -C /tmp/runc localrootlessintegration
 
   podman:
