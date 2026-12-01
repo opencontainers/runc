@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,7 +16,6 @@ import (
 	"github.com/cyphar/filepath-securejoin/pathrs-lite/procfs"
 	"github.com/moby/sys/mountinfo"
 	"github.com/moby/sys/userns"
-	"github.com/mrunalp/fileutils"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/opencontainers/selinux/go-selinux/label"
 	"github.com/sirupsen/logrus"
@@ -472,27 +472,165 @@ func doTmpfsCopyUp(m mountEntry, mountLabel string) (Err error) {
 		return err
 	}
 	hostRootFd.Close()
+
+	// mountPropagate has replaced hostMount.dstFile with a handle to the root
+	// of the new tmpfs. Do not look up tmpDir by its path from now on: it is
+	// in the host's /tmp, which other containers may be able to write to.
+	tmpfs := hostMount.dstFile
+	defer tmpfs.Close()
 	defer func() {
 		if Err != nil {
-			if err := unmount(tmpDir, unix.MNT_DETACH); err != nil {
+			if err := utils.WithProcfdFile(tmpfs, func(fd string) error {
+				return unmount(fd, unix.MNT_DETACH)
+			}); err != nil {
 				logrus.Warnf("tmpcopyup: %v", err)
 			}
 		}
 	}()
 
-	return utils.WithProcfdFile(m.dstFile, func(dstFd string) (Err error) {
-		// Copy the container data to the host tmpdir. We append "/" to force
-		// CopyDirectory to resolve the symlink rather than trying to copy the
-		// symlink itself.
-		if err := fileutils.CopyDirectory(dstFd+"/", tmpDir); err != nil {
-			return fmt.Errorf("tmpcopyup: failed to copy %s to %s (%s): %w", m.Destination, dstFd, tmpDir, err)
-		}
+	// Copy the container data to the host tmpdir.
+	srcDir, err := pathrs.Reopen(m.dstFile, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC)
+	if err != nil {
+		return fmt.Errorf("tmpcopyup: failed to open %s: %w", m.Destination, err)
+	}
+	defer srcDir.Close()
+	if err := copyDir(srcDir, tmpfs); err != nil {
+		return fmt.Errorf("tmpcopyup: failed to copy %s to %s: %w", m.Destination, tmpDir, err)
+	}
+
+	return utils.WithProcfdFile(m.dstFile, func(dstFd string) error {
 		// Now move the mount into the container.
-		if err := mountViaFds(tmpDir, nil, m.Destination, dstFd, "", unix.MS_MOVE, ""); err != nil {
+		src := &mountSource{Type: mountSourcePlain, file: tmpfs}
+		if err := mountViaFds(tmpDir, src, m.Destination, dstFd, "", unix.MS_MOVE, ""); err != nil {
 			return fmt.Errorf("tmpcopyup: failed to move mount: %w", err)
 		}
 		return nil
 	})
+}
+
+// copyDir copies the contents of the directory src into the directory dst,
+// keeping the type, the owner and the mode of everything it copies.
+//
+// The source belongs to the container and can be modified while it is being
+// copied, so no path is resolved here. An entry is only ever looked up by its
+// name in the handle of its parent directory, and is never followed if it is
+// a symlink. Nothing that already exists in dst is opened or replaced, so a
+// name that a modified source directory lists twice is an error.
+func copyDir(src, dst *os.File) error {
+	names, err := src.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := copyDirEntry(src, dst, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyDirEntry(srcDir, dstDir *os.File, name string) error {
+	// Get a handle to the source first, so that what we copy is the inode we
+	// have checked the type of, whatever its name is made to refer to later.
+	src, err := utils.Openat(srcDir, name, unix.O_PATH|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", srcDir.Name()+"/"+name, err)
+	}
+	defer src.Close()
+
+	var st unix.Stat_t
+	if err := unix.Fstat(int(src.Fd()), &st); err != nil {
+		return &os.PathError{Op: "fstat", Path: src.Name(), Err: err}
+	}
+	var (
+		dstDirFd = int(dstDir.Fd())
+		dstPath  = dstDir.Name() + "/" + name
+		uid, gid = int(st.Uid), int(st.Gid)
+		mode     = st.Mode &^ unix.S_IFMT
+	)
+
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFDIR:
+		if err := unix.Mkdirat(dstDirFd, name, 0o700); err != nil {
+			return &os.PathError{Op: "mkdirat", Path: dstPath, Err: err}
+		}
+		dst, err := utils.Openat(dstDir, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+		if err != nil {
+			return fmt.Errorf("open %s: %w", dstPath, err)
+		}
+		defer dst.Close()
+		srcSubdir, err := pathrs.Reopen(src, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC)
+		if err != nil {
+			return fmt.Errorf("reopen %s: %w", src.Name(), err)
+		}
+		defer srcSubdir.Close()
+		// Keep as few handles as possible open while descending.
+		src.Close()
+		if err := copyDir(srcSubdir, dst); err != nil {
+			return err
+		}
+		return fchownFchmod(dst, uid, gid, mode)
+	case unix.S_IFREG:
+		srcFile, err := pathrs.Reopen(src, unix.O_RDONLY|unix.O_CLOEXEC)
+		if err != nil {
+			return fmt.Errorf("reopen %s: %w", src.Name(), err)
+		}
+		defer srcFile.Close()
+		dst, err := utils.Openat(dstDir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW, 0o600)
+		if err != nil {
+			return fmt.Errorf("create %s: %w", dstPath, err)
+		}
+		defer dst.Close()
+		if _, err := io.Copy(dst, srcFile); err != nil {
+			return err
+		}
+		if err := fchownFchmod(dst, uid, gid, mode); err != nil {
+			return err
+		}
+		return dst.Close()
+	case unix.S_IFLNK:
+		target, err := linux.Readlinkat(src, "")
+		if err != nil {
+			return err
+		}
+		if err := unix.Symlinkat(target, dstDirFd, name); err != nil {
+			return &os.PathError{Op: "symlinkat", Path: dstPath, Err: err}
+		}
+		if err := unix.Fchownat(dstDirFd, name, uid, gid, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return &os.PathError{Op: "fchownat", Path: dstPath, Err: err}
+		}
+		return nil
+	default:
+		// A device node, a FIFO or a socket. These must not be opened, so use
+		// an O_PATH handle to chown and chmod.
+		if err := unix.Mknodat(dstDirFd, name, st.Mode, int(st.Rdev)); err != nil {
+			return &os.PathError{Op: "mknodat", Path: dstPath, Err: err}
+		}
+		dst, err := utils.Openat(dstDir, name, unix.O_PATH|unix.O_NOFOLLOW, 0)
+		if err != nil {
+			return fmt.Errorf("open %s: %w", dstPath, err)
+		}
+		defer dst.Close()
+		if err := unix.Fchownat(int(dst.Fd()), "", uid, gid, unix.AT_EMPTY_PATH); err != nil {
+			return &os.PathError{Op: "fchownat", Path: dstPath, Err: err}
+		}
+		return utils.WithProcfdFile(dst, func(dstFd string) error {
+			if err := unix.Chmod(dstFd, mode); err != nil {
+				return &os.PathError{Op: "chmod", Path: dstPath, Err: err}
+			}
+			return nil
+		})
+	}
+}
+
+func fchownFchmod(f *os.File, uid, gid int, mode uint32) error {
+	if err := unix.Fchown(int(f.Fd()), uid, gid); err != nil {
+		return &os.PathError{Op: "fchown", Path: f.Name(), Err: err}
+	}
+	if err := unix.Fchmod(int(f.Fd()), mode); err != nil {
+		return &os.PathError{Op: "fchmod", Path: f.Name(), Err: err}
+	}
+	return nil
 }
 
 const (
