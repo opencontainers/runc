@@ -169,11 +169,12 @@ func setupAndMountToRootfs(pipe *syncSocket, config *configs.Config, mountConfig
 // finalizeRootfs after this function to finish setting up the rootfs.
 func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 	config := iConfig.Config
-	prepare := prepareRoot
-	if !config.Namespaces.Contains(configs.NEWNS) {
-		prepare = prepareRootInHostMountNS
+	if config.Namespaces.Contains(configs.NEWNS) {
+		err = prepareRoot(config)
+	} else {
+		err = prepareRootInHostMountNS(pipe, config)
 	}
-	if err := prepare(config); err != nil {
+	if err != nil {
 		return fmt.Errorf("error preparing rootfs: %w", err)
 	}
 
@@ -474,7 +475,7 @@ func doTmpfsCopyUp(m mountEntry, mountLabel string) (Err error) {
 	hostRootFd.Close()
 	defer func() {
 		if Err != nil {
-			if err := unmount(tmpDir, unix.MNT_DETACH); err != nil {
+			if err := unmount(tmpDir); err != nil {
 				logrus.Warnf("tmpcopyup: %v", err)
 			}
 		}
@@ -1123,14 +1124,96 @@ func prepareRoot(config *configs.Config) error {
 
 // prepareRootInHostMountNS is like prepareRoot, but for a container that
 // runs in the host mount namespace. The propagation of existing mounts
-// must not be changed, as this would affect the host.
-func prepareRootInHostMountNS(config *configs.Config) error {
+// (except for the rootfs one, see below) must not be changed, as this
+// would affect the host.
+func prepareRootInHostMountNS(pipe *syncSocket, config *configs.Config) error {
+	// If rootfs is a shared mount, the rootfs mount we create below
+	// is propagated to its peers. If any of these peers is the mount
+	// rootfs is mounted on (e.g. rootfs is bind mounted onto itself
+	// on a shared mount), the copy gets tucked under the rootfs mount,
+	// and unmounting our mount on destroy unmounts the rootfs mount,
+	// too. Make rootfs a slave to prevent that. EINVAL means rootfs
+	// is not a mount point, which is fine.
+	if err := mount("", config.Rootfs, "", unix.MS_SLAVE, ""); err != nil && !errors.Is(err, unix.EINVAL) {
+		return err
+	}
+
 	if err := mount(config.Rootfs, config.Rootfs, "bind", unix.MS_BIND|unix.MS_REC, ""); err != nil {
+		return err
+	}
+	// Tell the parent about the new mount right away, so that it is
+	// unmounted on destroy even if the rest of the setup fails.
+	if err := writeSyncArg(pipe, procRootfsMounted, mountID(config.Rootfs)); err != nil {
 		return err
 	}
 	// Make the new rootfs mount a slave, so that container mounts
 	// do not propagate to the host (and other mount namespaces).
 	return mount("", config.Rootfs, "", unix.MS_SLAVE|unix.MS_REC, "")
+}
+
+// mountID returns the ID of the mount the path resides on, or 0 if it can not
+// be obtained.
+//
+// If the kernel supports it (Linux >= 6.8), this is a unique ID, which is never
+// reused. Otherwise, this is an ID as in /proc/self/mountinfo, which the kernel
+// may reuse once the mount is gone. The two can not be confused, as unique IDs
+// are above the range used for the old ones.
+func mountID(path string) uint64 {
+	var st unix.Statx_t
+	// Kernels which do not support STATX_MNT_ID_UNIQUE ignore it.
+	const mask = unix.STATX_MNT_ID_UNIQUE | unix.STATX_MNT_ID
+	err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, mask, &st)
+	if err == nil && st.Mask&mask != 0 {
+		return st.Mnt_id
+	}
+	// Either statx is not available (e.g. blocked by seccomp), or
+	// mount IDs are not supported (Linux < 5.8). Fall back to mountinfo.
+	return mountIDFromMountinfo(path)
+}
+
+// mountIDFromMountinfo is a slow version of mountID, which uses
+// /proc/self/mountinfo (and so never returns a unique ID). The path must be absolute and clean.
+func mountIDFromMountinfo(path string) uint64 {
+	mounts, err := mountinfo.GetMounts(mountinfo.ParentsFilter(path))
+	if err != nil {
+		return 0
+	}
+	var id uint64
+	maxLen := -1
+	for _, m := range mounts {
+		// The path resides on the mount with the longest mount point.
+		// Of several mounts on the same mount point, the last one listed
+		// is the topmost one.
+		if len(m.Mountpoint) >= maxLen {
+			maxLen = len(m.Mountpoint)
+			id = uint64(m.ID)
+		}
+	}
+	return id
+}
+
+// unmountRootfs unmounts the container rootfs mount created by runc in the
+// host mount namespace (see prepareRootInHostMountNS), together with all
+// the container mounts under it. It is only done if the rootfs mount is
+// still the one created by runc, so that some other mount is not unmounted.
+//
+// Without unique mount IDs (see mountID) this is best effort: if the rootfs
+// mount was unmounted by someone else, and another one was mounted in its
+// place, the new one may get the same ID.
+func unmountRootfs(c *Container) {
+	if c.rootfsMountID == 0 {
+		return
+	}
+	rootfs := c.config.Rootfs
+	if mountID(rootfs) != c.rootfsMountID {
+		logrus.Debugf("not unmounting %s: mount ID mismatch", rootfs)
+		return
+	}
+	if err := unmount(rootfs); err != nil {
+		logrus.Warn(err)
+		return
+	}
+	c.rootfsMountID = 0
 }
 
 func setReadonly() error {
@@ -1197,7 +1280,7 @@ func pivotRoot(root *os.File) error {
 		return err
 	}
 	// Perform the unmount. MNT_DETACH allows us to unmount /proc/self/cwd.
-	if err := unmount(".", unix.MNT_DETACH); err != nil {
+	if err := unmount("."); err != nil {
 		return err
 	}
 
@@ -1251,7 +1334,7 @@ func msMoveRoot(rootfs string) error {
 			}
 			return err
 		}
-		if err := unmount(p, unix.MNT_DETACH); err != nil {
+		if err := unmount(p); err != nil {
 			if !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EPERM) {
 				return err
 			} else {
