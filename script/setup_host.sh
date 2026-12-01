@@ -95,3 +95,6 @@ Delegate=yes
 EOF
 	systemctl daemon-reload
 fi
+
+# Allow potentially unsafe tests.
+echo 'export RUNC_ALLOW_UNSAFE_TESTS=yes' >>/root/.bashrc

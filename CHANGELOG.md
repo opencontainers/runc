@@ -6,6 +6,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased 1.5.z]
 
+### Fixed ###
+- `process.user.umask` is now honored for a container which does not have its
+  own mount namespace. Previously it was silently ignored, and not even the
+  default umask of 022 was set. (#5479, #5645)
+
+### Changed ###
+- A container configuration which asks for a read-only rootfs
+  (`root.readonly`), a read-only tmpfs mount, or a read-only `/dev`, but does
+  not have its own mount namespace, is now refused. Previously such a
+  container was silently started with those filesystems left writable, since
+  making them read-only requires a remount, which is only possible in a
+  private mount namespace. This is consistent with how `maskedPaths` and
+  `readonlyPaths`, which have the same requirement, were already treated.
+  (#5371, #5479, #5645)
+- A container configuration which uses `--no-pivot` or sets
+  `linux.rootfsPropagation`, but does not have its own mount namespace, is now
+  refused. Previously, `--no-pivot` resulted in host's `/proc` and `/sys` being
+  unmounted, and `rootfsPropagation` changed the propagation of host mounts.
+  (#5535, #5645)
+- Using `/` as container rootfs is now refused. Previously, it failed with a
+  mount namespace, and without one, container mounts (such as `/proc`) were
+  mounted on top of the host ones. (#5535, #5645)
+
 ## [1.5.3] - 2026-11-12
 
 > Let me hear you make decisions without your television.
