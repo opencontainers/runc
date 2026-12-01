@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated to [libpathrs 0.2.7][], which includes quite a few fixes for panics
   on older and custom kernels, as well as resolving some s390x build issues.
   (#5644)
+- The `tmpcopyup` mount option no longer follows paths in the directory being
+  copied. As a result, the depth of the directory tree which can be copied is
+  now limited by the number of open files (two per level, so about 500 levels
+  with the limit of 1024), and a directory entry which is listed twice because
+  of a concurrent modification is now an error. In addition, FIFOs and sockets
+  are now copied (previously, they resulted in an error).
 
 [libseccomp 2.6.2]: https://github.com/seccomp/libseccomp/releases/tag/v2.6.2
 [libpathrs 0.2.7]: https://github.com/cyphar/libpathrs/releases/tag/v0.2.7
