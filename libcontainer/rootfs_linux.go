@@ -1462,6 +1462,57 @@ func maskPaths(rootFs string, paths []string, mountLabel string) error {
 	return nil
 }
 
+// openMountOver returns an O_PATH handle to the root of the topmost mount on
+// the directory dir refers to, without looking up the path of dir again.
+//
+// This relies on ".." at the root of a lookup staying on the same directory,
+// but entering whatever is mounted there.
+func openMountOver(dir *os.File) (*os.File, error) {
+	const flags = unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC
+
+	fd, err := unix.Openat2(int(dir.Fd()), "..", &unix.OpenHow{
+		Flags:   flags,
+		Resolve: unix.RESOLVE_IN_ROOT,
+	})
+	if err != nil {
+		// Either there is no openat2, or it has failed with EAGAIN because of
+		// a concurrent rename. Achieve the same using chroot.
+		fd, err = openMountOverChroot(int(dir.Fd()), flags)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open mount on %s: %w", dir.Name(), err)
+	}
+	return os.NewFile(uintptr(fd), dir.Name()), nil
+}
+
+func openMountOverChroot(dirFd, flags int) (int, error) {
+	type result struct {
+		fd  int
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		// The thread gets its own root and cwd, and since it is never
+		// unlocked, Go terminates it rather than reuses it.
+		runtime.LockOSThread()
+		fd, err := func() (int, error) {
+			if err := unix.Unshare(unix.CLONE_FS); err != nil {
+				return -1, os.NewSyscallError("unshare", err)
+			}
+			if err := unix.Fchdir(dirFd); err != nil {
+				return -1, os.NewSyscallError("fchdir", err)
+			}
+			if err := unix.Chroot("."); err != nil {
+				return -1, os.NewSyscallError("chroot", err)
+			}
+			return linux.Open("/..", flags, 0)
+		}()
+		ch <- result{fd, err}
+	}()
+	res := <-ch
+	return res.fd, res.err
+}
+
 func reopenAfterMount(rootFd, f *os.File, flags int) (_ *os.File, Err error) {
 	fullPath, err := procfs.ProcSelfFdReadlink(f)
 	if err != nil {
@@ -1500,6 +1551,74 @@ func reopenAfterMount(rootFd, f *os.File, flags int) (_ *os.File, Err error) {
 	return reopened, nil
 }
 
+// mountAndOpen does the mount operation, and returns an O_PATH handle to the
+// mount it has created. The path of the mountpoint should not be looked up
+// again to get the handle, as it can be changed by another container to lead
+// to a different mount.
+func (m *mountEntry) mountAndOpen(rootFd *os.File, flags int, data string) (*os.File, error) {
+	st, err := m.dstFile.Stat()
+	if err != nil {
+		return nil, err
+	}
+
+	srcFile := m.srcFile
+	if !st.IsDir() && flags&unix.MS_BIND != 0 && (srcFile == nil || srcFile.Type == mountSourcePlain) {
+		// There is no way to get from a file to what is mounted on it, so
+		// have a handle to the mount before attaching it. If that does not
+		// work (e.g. no open_tree(2) before Linux 5.2), use mount(2).
+		if tree, err := m.openTree(flags); err != nil {
+			logrus.Debugf("open_tree %s (falling back to mount): %v", m.srcName(), err)
+		} else {
+			defer tree.Close()
+			srcFile = &mountSource{Type: mountSourceOpenTree, file: tree}
+		}
+	}
+
+	if err := utils.WithProcfdFile(m.dstFile, func(dstFd string) error {
+		return mountViaFds(m.Source, srcFile, m.Destination, dstFd, m.Device, uintptr(flags), data)
+	}); err != nil {
+		return nil, err
+	}
+
+	if srcFile != nil && srcFile.Type == mountSourceOpenTree {
+		fd, err := unix.FcntlInt(srcFile.file.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+		if err != nil {
+			return nil, fmt.Errorf("dup mount handle: %w", os.NewSyscallError("fcntl", err))
+		}
+		return os.NewFile(uintptr(fd), m.dstFile.Name()), nil
+	}
+	if st.IsDir() {
+		return openMountOver(m.dstFile)
+	}
+	newDstFile, err := reopenAfterMount(rootFd, m.dstFile, unix.O_PATH)
+	if err != nil {
+		return nil, fmt.Errorf("reopen mountpoint after mount: %w", err)
+	}
+	return newDstFile, nil
+}
+
+// openTree returns a detached copy of the bind mount source.
+func (m *mountEntry) openTree(flags int) (*os.File, error) {
+	var (
+		dirFd = unix.AT_FDCWD
+		path  = m.Source
+		how   = uint(unix.OPEN_TREE_CLONE | unix.OPEN_TREE_CLOEXEC)
+	)
+	if m.srcFile != nil {
+		dirFd = int(m.srcFile.file.Fd())
+		path = ""
+		how |= unix.AT_EMPTY_PATH
+	}
+	if flags&unix.MS_REC != 0 {
+		how |= unix.AT_RECURSIVE
+	}
+	fd, err := unix.OpenTree(dirFd, path, how)
+	if err != nil {
+		return nil, os.NewSyscallError("open_tree", err)
+	}
+	return os.NewFile(uintptr(fd), m.srcName()), nil
+}
+
 // Do the mount operation followed by additional mounts required to take care
 // of propagation flags. This will always be scoped inside the container rootfs.
 func (m *mountEntry) mountPropagate(rootFd *os.File, mountLabel string) error {
@@ -1515,22 +1634,9 @@ func (m *mountEntry) mountPropagate(rootFd *os.File, mountLabel string) error {
 		flags &= ^unix.MS_RDONLY
 	}
 
-	if err := utils.WithProcfdFile(m.dstFile, func(dstFd string) error {
-		return mountViaFds(m.Source, m.srcFile, m.Destination, dstFd, m.Device, uintptr(flags), data)
-	}); err != nil {
-		return err
-	}
-
-	// We need to re-open the mountpoint after doing the mount, in order for us
-	// to operate on the new mount we just created. However, we cannot use
-	// pathrs.Reopen because we need to re-resolve from the parent directory to
-	// get a new handle to the top mount.
-	//
-	// TODO: Use move_mount(2) on newer kernels so that this is no longer
-	// necessary on modern systems.
-	newDstFile, err := reopenAfterMount(rootFd, m.dstFile, unix.O_PATH)
+	newDstFile, err := m.mountAndOpen(rootFd, flags, data)
 	if err != nil {
-		return fmt.Errorf("reopen mountpoint after mount: %w", err)
+		return err
 	}
 	_ = m.dstFile.Close()
 	m.dstFile = newDstFile
