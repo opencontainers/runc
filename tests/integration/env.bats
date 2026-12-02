@@ -132,3 +132,26 @@ _EOF_
 	# Env should have HOME set from container's /etc/passwd.
 	assert_output --partial 'HOME=/root'
 }
+
+@test "PATH lookup is limited to the first 128 elements" {
+	# The binary is looked up by runc init in the container's PATH (and
+	# filesystem) while runc create or exec is waiting for it, so the
+	# number of elements to check is limited.
+	local dirs
+	dirs="$(printf '/nonexistent:%.0s' {1..127})"
+
+	update_config ' .process.env = ["PATH='"$dirs"'/bin"]
+			| .process.args = ["sh", "-c", "echo $PATH"]'
+	run -0 runc run test_busybox
+	assert_output "${dirs}/bin"
+
+	update_config ' .process.env = ["PATH='"$dirs"'/nonexistent:/bin"]'
+	run ! runc run test_busybox
+	assert_output --partial 'PATH has too many elements'
+	assert_output --partial 'executable file not found in $PATH'
+
+	# The limit is for the lookup only; container's PATH is not changed.
+	update_config ' .process.args[0] = "/bin/sh"'
+	run -0 runc run test_busybox
+	assert_output --partial "${dirs}/nonexistent:/bin"
+}

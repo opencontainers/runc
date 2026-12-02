@@ -8,11 +8,14 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"syscall"
+	"time"
 
 	"github.com/containerd/console"
 	"github.com/opencontainers/runtime-spec/specs-go"
@@ -365,6 +368,67 @@ func finalizeNamespace(config *initConfig) error {
 		return fmt.Errorf("unable to apply caps: %w", err)
 	}
 	return nil
+}
+
+// lookPathTimeout limits the time spent searching the container's PATH for
+// the container process binary.
+const lookPathTimeout = 10 * time.Second
+
+// maxPathDirs limits the number of container's PATH elements searched for
+// the container process binary.
+const maxPathDirs = 128
+
+var errLookPathTimeout = errors.New("search in $PATH timed out")
+
+// lookPath is the same as [exec.LookPath], except that it only searches the
+// first maxPathDirs elements of PATH, and gives up once the search takes
+// longer than timeout.
+//
+// PATH is controlled by the container, the lookup is performed in the
+// container's filesystem (in which a single directory can be made to take
+// tens of milliseconds to check, for example by using long symlink chains),
+// and the parent runc (and thus its caller) is waiting all that time. So,
+// make sure both the number of elements to check and the time spent here
+// are limited.
+func lookPath(file string, timeout time.Duration) (string, error) {
+	if strings.Contains(file, "/") {
+		return exec.LookPath(file)
+	}
+	pathEnv := os.Getenv("PATH")
+	if pathEnv == "" {
+		// Same as filepath.SplitList, which returns no elements for "".
+		return "", &exec.Error{Name: file, Err: exec.ErrNotFound}
+	}
+	deadline := time.Now().Add(timeout)
+	n := 0
+	for dir := range strings.SplitSeq(pathEnv, ":") {
+		if n == maxPathDirs {
+			logrus.Warnf("PATH has too many elements, only the first %d are used for binary lookup", maxPathDirs)
+			break
+		}
+		n++
+		if dir == "" {
+			// Unix shell semantics: path element "" means "."
+			dir = "."
+		}
+		path := filepath.Join(dir, file)
+		isAbs := filepath.IsAbs(path)
+		if !isAbs {
+			// Make sure exec.LookPath checks this very file
+			// rather than searches PATH for it.
+			path = "./" + path
+		}
+		if _, err := exec.LookPath(path); err == nil {
+			if !isAbs {
+				return "", &exec.Error{Name: file, Err: exec.ErrDot}
+			}
+			return path, nil
+		}
+		if time.Now().After(deadline) {
+			return "", &exec.Error{Name: file, Err: errLookPathTimeout}
+		}
+	}
+	return "", &exec.Error{Name: file, Err: exec.ErrNotFound}
 }
 
 // setupConsole sets up the console from inside the container, and sends the

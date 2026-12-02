@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 
 	"github.com/opencontainers/selinux/go-selinux"
 	"github.com/sirupsen/logrus"
@@ -121,7 +120,7 @@ func (l *linuxSetnsInit) Init() error {
 		return err
 	}
 	// Check for the arg early to make sure it exists.
-	name, err := exec.LookPath(l.config.Args[0])
+	name, err := lookPath(l.config.Args[0], lookPathTimeout)
 	if err != nil {
 		return err
 	}

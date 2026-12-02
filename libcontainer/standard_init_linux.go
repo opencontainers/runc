@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/opencontainers/selinux/go-selinux"
@@ -234,7 +233,7 @@ func (l *linuxStandardInit) Init() error {
 	}
 	// Check for the arg before waiting to make sure it exists and it is
 	// returned as a create time error.
-	name, err := exec.LookPath(l.config.Args[0])
+	name, err := lookPath(l.config.Args[0], lookPathTimeout)
 	if err != nil {
 		return err
 	}
