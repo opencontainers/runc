@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## Changed ##
+- Updated to [libpathrs 0.2.7], which includes quite a few fixes for panics on
+  older and custom kernels, as well as resolving some s390x build issues.
+
+[libpathrs 0.2.7]: https://github.com/cyphar/libpathrs/releases/tag/v0.2.7
+
 ## [1.6.0] - 2026-11-27
 
 > All's well that ends well.

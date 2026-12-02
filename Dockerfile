@@ -1,7 +1,7 @@
 ARG GO_VERSION=1.26
 ARG BATS_VERSION=v1.12.0
 ARG LIBSECCOMP_VERSION=2.6.1
-ARG LIBPATHRS_VERSION=0.2.6
+ARG LIBPATHRS_VERSION=0.2.7
 
 FROM golang:${GO_VERSION}-trixie
 ARG DEBIAN_FRONTEND=noninteractive
@@ -29,18 +29,19 @@ RUN KEYFILE=/usr/share/keyrings/criu-repo-keyring.gpg; \
         lld \
         pkg-config \
         python3-minimal \
+        rust-src \
         sshfs \
         sudo \
         uidmap \
         iproute2 \
     && apt-get install -y --no-install-recommends \
-        libc-dev:i386 libgcc-s1:i386 gcc-i686-linux-gnu libstd-rust-dev:i386 \
-        gcc-aarch64-linux-gnu libc-dev-arm64-cross libstd-rust-dev:arm64 \
-        gcc-arm-linux-gnueabi libc-dev-armel-cross libstd-rust-dev:armel \
-        gcc-arm-linux-gnueabihf libc-dev-armhf-cross libstd-rust-dev:armhf \
-        gcc-powerpc64le-linux-gnu libc-dev-ppc64el-cross libstd-rust-dev:ppc64el \
-        gcc-s390x-linux-gnu libc-dev-s390x-cross libstd-rust-dev:s390x \
-        gcc-riscv64-linux-gnu libc-dev-riscv64-cross libstd-rust-dev:riscv64 \
+        libc-dev:i386 libgcc-s1:i386 gcc-i686-linux-gnu \
+        gcc-aarch64-linux-gnu libc-dev-arm64-cross \
+        gcc-arm-linux-gnueabi libc-dev-armel-cross \
+        gcc-arm-linux-gnueabihf libc-dev-armhf-cross \
+        gcc-powerpc64le-linux-gnu libc-dev-ppc64el-cross \
+        gcc-s390x-linux-gnu libc-dev-s390x-cross \
+        gcc-riscv64-linux-gnu libc-dev-riscv64-cross \
     && apt-get clean \
     && rm -rf /var/cache/apt /var/lib/apt/lists/* /etc/apt/sources.list.d/*.list
 
