@@ -2,6 +2,7 @@ package sys
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -77,6 +78,16 @@ func sortedSysctlKeys(sysctls map[string]string) []string {
 //
 // The sysctls are written in a fixed order, see [sysctlPriority].
 func WriteSysctls(sysctls map[string]string) error {
+	return writeSysctls(sysctls, false)
+}
+
+// WriteExistingSysctls is like WriteSysctls, except that a sysctl which does
+// not exist is skipped rather than treated as an error.
+func WriteExistingSysctls(sysctls map[string]string) error {
+	return writeSysctls(sysctls, true)
+}
+
+func writeSysctls(sysctls map[string]string, skipMissing bool) error {
 	// We are going to write multiple sysctls, which require writing to an
 	// unmasked procfs which is not going to be cached. To avoid creating a new
 	// procfs instance for each one, just allocate one handle for all of them.
@@ -90,6 +101,9 @@ func WriteSysctls(sysctls map[string]string) error {
 		value := sysctls[key]
 
 		sysctlFile, err := procfsOpenRoot(proc, "sys/"+sysctlPath(key), unix.O_WRONLY|unix.O_TRUNC|unix.O_CLOEXEC)
+		if skipMissing && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("open sysctl %s file: %w", key, err)
 		}
