@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -64,35 +66,75 @@ var psCommand = &cli.Command{
 			psArgs = []string{"-ef"}
 		}
 
+		// The output of ps describes every process on the host, and its size
+		// is controlled by those processes (procps-ng ps truncates each line
+		// to 128 KiB, other implementations may not), so filter it while
+		// reading instead of keeping all of it in memory.
 		cmdExec := exec.Command("ps", psArgs...)
-		output, err := cmdExec.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("%w: %s", err, output)
-		}
-
-		lines := strings.Split(string(output), "\n")
-		pidIndex, err := getPidIndex(lines[0])
+		cmdExec.Stderr = os.Stderr
+		stdout, err := cmdExec.StdoutPipe()
 		if err != nil {
 			return err
 		}
+		if err := cmdExec.Start(); err != nil {
+			return err
+		}
+		filterErr := filterPsOutput(os.Stdout, stdout, pids)
+		// Read the rest of the output (if any) to let ps finish, as its own
+		// error takes precedence.
+		_, _ = io.Copy(io.Discard, stdout)
+		if err := cmdExec.Wait(); err != nil {
+			return fmt.Errorf("ps: %w", err)
+		}
+		return filterErr
+	},
+}
 
-		fmt.Println(lines[0])
-		for _, line := range lines[1:] {
-			if len(line) == 0 {
-				continue
-			}
+// filterPsOutput copies the title line of ps output from r to w, followed by
+// those lines that describe one of the given pids. The input is processed
+// line by line, so that no more than one line is held in memory.
+func filterPsOutput(w io.Writer, r io.Reader, pids []int) error {
+	// Not bufio.Scanner, as it fails on lines longer than its buffer.
+	br := bufio.NewReader(r)
+
+	title, err := br.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	title = strings.TrimSuffix(title, "\n")
+	pidIndex, err := getPidIndex(title)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(w, title)
+
+	for {
+		line, readErr := br.ReadString('\n')
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return readErr
+		}
+
+		// The last line may come together with io.EOF.
+		line = strings.TrimSuffix(line, "\n")
+		if len(line) != 0 {
 			fields := strings.Fields(line)
+			if pidIndex >= len(fields) {
+				return errors.New("couldn't find PID field in ps output line")
+			}
 			p, err := strconv.Atoi(fields[pidIndex])
 			if err != nil {
 				return fmt.Errorf("unable to parse pid: %w", err)
 			}
 
 			if slices.Contains(pids, p) {
-				fmt.Println(line)
+				fmt.Fprintln(w, line)
 			}
 		}
-		return nil
-	},
+
+		if readErr != nil {
+			return nil
+		}
+	}
 }
 
 func getPidIndex(title string) (int, error) {
