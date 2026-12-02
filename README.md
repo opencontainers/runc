@@ -44,6 +44,12 @@ On CentOS/Fedora, you can install the required dependencies with:
 yum install -y make gcc kernel-headers libseccomp-devel pkg-config git
 ```
 
+On SLES/openSUSE, you can install the required dependencies with:
+
+```bash
+zypper install -y make gcc linux-glibc-devel libseccomp-devel pkg-config git
+```
+
 On Alpine Linux, you can install the required dependencies with:
 
 ```bash
