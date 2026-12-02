@@ -768,6 +768,15 @@ func (c *Container) Pause() error {
 	switch status {
 	case Running, Created:
 		if err := c.cgroupManager.Freeze(cgroups.Frozen); err != nil {
+			// A failed freeze may leave the cgroup freezing: with
+			// cgroup v2, cgroup.freeze stays set if the cgroup did
+			// not become frozen in time, which is up to the container
+			// processes. Until it does, no runc command (including
+			// resume, kill and delete) can get the container state,
+			// so thaw it back, as the container is not paused.
+			if thawErr := c.cgroupManager.Freeze(cgroups.Thawed); thawErr != nil {
+				logrus.Warnf("thaw container after failed pause: %v", thawErr)
+			}
 			return err
 		}
 		return c.state.transition(&pausedState{
