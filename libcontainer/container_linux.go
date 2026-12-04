@@ -20,10 +20,10 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/opencontainers/cgroups"
+	"github.com/opencontainers/runc/internal/sys"
 	"github.com/opencontainers/runc/libcontainer/configs"
 	"github.com/opencontainers/runc/libcontainer/exeseal"
 	"github.com/opencontainers/runc/libcontainer/intelrdt"
-	"github.com/opencontainers/runc/libcontainer/system"
 	"github.com/opencontainers/runc/libcontainer/utils"
 )
 
@@ -245,7 +245,7 @@ func (c *Container) killDeadInit() {
 	// This can not go through c.signal, as hasInit (and so signalInit) treats
 	// a zombie init as not running. Compare the start time here instead, to
 	// make sure the pid was not reused.
-	stat, err := system.Stat(c.initProcess.pid())
+	stat, err := sys.Stat(c.initProcess.pid())
 	if err != nil || stat.StartTime != c.initProcessStartTime {
 		return
 	}
@@ -896,11 +896,11 @@ func (c *Container) hasInit() bool {
 		return false
 	}
 	pid := c.initProcess.pid()
-	stat, err := system.Stat(pid)
+	stat, err := sys.Stat(pid)
 	if err != nil {
 		return false
 	}
-	if stat.StartTime != c.initProcessStartTime || stat.State == system.Zombie || stat.State == system.Dead {
+	if stat.StartTime != c.initProcessStartTime || stat.State == sys.Zombie || stat.State == sys.Dead {
 		return false
 	}
 	return true

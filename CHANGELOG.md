@@ -6,6 +6,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Deprecated ###
+- The `libcontainer/system` and `libcontainer/system/kernelversion` packages
+  are deprecated, as they are only used by runc itself. They have been moved to
+  internal packages and will be removed in runc 1.8. (#5579)
+
 ## [1.6.0] - 2026-11-27
 
 > All's well that ends well.
