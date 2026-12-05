@@ -32,7 +32,7 @@ On cgroup v2 hosts, it is highly recommended to run runc with the systemd cgroup
 
 The recommended systemd version is 244 or later. Older systemd does not support delegation of `cpuset` controller.
 
-Make sure you also have the `dbus-user-session` (Debian/Ubuntu) or `dbus-daemon` (CentOS/Fedora) package installed, and that `dbus` is running. On Debian-flavored distros, this can be accomplished like so:
+Make sure you also have the `dbus-user-session` (Debian/Ubuntu), `dbus-daemon` (CentOS/Fedora) or `dbus-1-daemon` (SLES/openSUSE) package installed, and that `dbus` is running. On Debian-flavored distros, this can be accomplished like so:
 
 ```bash
 sudo apt install -y dbus-user-session

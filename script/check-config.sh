@@ -220,7 +220,9 @@ if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = 'Y' ]; then
 	else
 		wrap_bad 'apparmor' 'enabled, but apparmor_parser missing'
 		echo -n '    '
-		if command -v apt-get &>/dev/null; then
+		if command -v zypper &>/dev/null; then
+			wrap_color '(use "zypper install apparmor-parser" to fix this)' yellow
+		elif command -v apt-get &>/dev/null; then
 			wrap_color '(use "apt-get install apparmor" to fix this)' yellow
 		elif command -v yum &>/dev/null; then
 			wrap_color '(your best bet is "yum install apparmor-parser")' yellow
