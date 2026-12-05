@@ -68,6 +68,34 @@ function teardown() {
 	assert_output --partial "Read-only file system"
 }
 
+# The recursive mount attributes are not specific to bind mounts.
+@test "runc run [r* options on non-bind mounts]" {
+	requires_kernel 5.12
+
+	mkdir -p rootfs/mnt/tmpcopyup/dir
+	update_config '	  .mounts |= map((select(.type == "proc") | .options = ["rnosuid", "rnodev", "rnoexec"]) // .)
+			| .mounts |= map((select(.type == "sysfs" or .type == "cgroup" or .type == "mqueue") | .options = ["rro", "rnosuid", "rnodev", "rnoexec"]) // .)
+			| .mounts += [
+				{source: "tmpfs", destination: "/mnt/tmpfs", type: "tmpfs", options: ["rro", "rnosuid", "rnodev", "rnoexec"]},
+				{source: "tmpfs", destination: "/mnt/tmpcopyup", type: "tmpfs", options: ["tmpcopyup", "rro", "rnosuid", "rnodev", "rnoexec"]},
+				{source: "tmpfs", destination: "/mnt/tmpfs-ro", type: "tmpfs", options: ["ro", "rnosuid", "rnodev", "rnoexec"]},
+				{source: "ramfs", destination: "/mnt/ramfs", type: "ramfs", options: ["rro", "rnosuid", "rnodev", "rnoexec"]}
+			]'
+
+	run -0 runc run -d --console-socket "$CONSOLE_SOCKET" test_rattr
+
+	run -0 runc exec test_rattr findmnt --noheadings -o options /proc
+	assert_output --regexp '^rw,nosuid,nodev,noexec,'
+
+	for mnt in /sys /sys/fs/cgroup /dev/mqueue /mnt/tmpfs /mnt/tmpcopyup /mnt/tmpfs-ro /mnt/ramfs; do
+		run -0 runc exec test_rattr findmnt --noheadings -o options "$mnt"
+		assert_output --regexp '^ro,nosuid,nodev,noexec,'
+	done
+
+	# The contents are copied before the tmpfs is made read-only.
+	run -0 runc exec test_rattr test -d /mnt/tmpcopyup/dir
+}
+
 # https://github.com/opencontainers/runc/issues/5095
 @test "runc run [ check rbind,r*atime mounts]" {
 	requires_kernel 5.12
