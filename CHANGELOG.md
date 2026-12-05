@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed ###
+- Updated static release binaries to [libseccomp 2.6.2][], which fixes a few
+  security issues. (#5655, #5656)
+
+[libseccomp 2.6.2]: https://github.com/seccomp/libseccomp/releases/tag/v2.6.2
+
 ## [1.6.0] - 2026-11-27
 
 > All's well that ends well.
