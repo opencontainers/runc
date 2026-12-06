@@ -22,10 +22,105 @@ func TestCreateCommandHookTimeout(t *testing.T) {
 		Env:     []string{"SOME=value"},
 		Timeout: &timeout,
 	}
-	command := createCommandHook(hook)
+	command, err := createCommandHook(hook)
+	if err != nil {
+		t.Fatal(err)
+	}
 	timeoutStr := command.Timeout.String()
 	if timeoutStr != "1h0m0s" {
 		t.Errorf("Expected the Timeout to be 1h0m0s, got: %s", timeoutStr)
+	}
+
+	unset, err := createCommandHook(specs.Hook{Path: "/some/hook/path"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unset.Timeout != nil {
+		t.Errorf("Expected an unset timeout to stay unset, got: %s", unset.Timeout)
+	}
+
+	for _, bad := range []int{0, -1} {
+		_, err := createCommandHook(specs.Hook{
+			Path:    "/bin/true",
+			Timeout: &bad,
+		})
+		if err == nil || !strings.Contains(err.Error(), "hook timeout must be greater than zero") {
+			t.Errorf("timeout %d: got %v, want hook timeout must be greater than zero", bad, err)
+		}
+	}
+}
+
+func TestCreateHooksTimeout(t *testing.T) {
+	five := 5
+	zero := 0
+	negative := -1
+	testCases := []struct {
+		name    string
+		field   configs.HookName
+		hooks   []specs.Hook
+		want    string
+		wantErr string
+	}{
+		{
+			name:  "unset",
+			field: configs.CreateRuntime,
+			hooks: []specs.Hook{{Path: "/bin/true"}},
+		},
+		{
+			name:  "positive",
+			field: configs.Poststop,
+			hooks: []specs.Hook{{Path: "/bin/true", Timeout: &five}},
+			want:  "5s",
+		},
+		{
+			name:    "zero",
+			field:   configs.CreateRuntime,
+			hooks:   []specs.Hook{{Path: "/bin/true", Timeout: &zero}},
+			wantErr: "createRuntime hook #0: hook timeout must be greater than zero",
+		},
+		{
+			name:  "negative",
+			field: configs.Poststop,
+			hooks: []specs.Hook{
+				{Path: "/bin/true"},
+				{Path: "/bin/true", Timeout: &negative},
+			},
+			wantErr: "poststop hook #1: hook timeout must be greater than zero",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rspec := &specs.Spec{Hooks: &specs.Hooks{}}
+			switch tc.field {
+			case configs.CreateRuntime:
+				rspec.Hooks.CreateRuntime = tc.hooks
+			case configs.Poststop:
+				rspec.Hooks.Poststop = tc.hooks
+			default:
+				t.Fatalf("untested hook %s", tc.field)
+			}
+			conf := &configs.Config{}
+			err := createHooks(rspec, conf)
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("got %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := conf.Hooks[tc.field][0].(configs.CommandHook)
+			if tc.want == "" {
+				if got.Timeout != nil {
+					t.Fatalf("unset timeout became %s", got.Timeout)
+				}
+				return
+			}
+			if got.Timeout == nil || got.Timeout.String() != tc.want {
+				t.Fatalf("got %v, want %s", got.Timeout, tc.want)
+			}
+		})
 	}
 }
 
@@ -101,7 +196,9 @@ func TestCreateHooks(t *testing.T) {
 		},
 	}
 	conf := &configs.Config{}
-	createHooks(rspec, conf)
+	if err := createHooks(rspec, conf); err != nil {
+		t.Fatal(err)
+	}
 
 	prestart := conf.Hooks[configs.Prestart]
 
