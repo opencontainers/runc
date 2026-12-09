@@ -6,7 +6,7 @@ require (
 	cyphar.com/go-pathrs v0.2.6
 	github.com/checkpoint-restore/go-criu/v8 v8.5.0
 	github.com/containerd/console v1.0.5
-	github.com/coreos/go-systemd/v22 v22.7.0
+	github.com/coreos/go-systemd/v22 v22.8.0
 	github.com/cyphar/filepath-securejoin v0.7.0
 	github.com/docker/go-units v0.5.0
 	github.com/godbus/dbus/v5 v5.2.4
