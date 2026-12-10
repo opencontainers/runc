@@ -147,12 +147,29 @@ func (p *program) appendRule(rule *devices.Rule) error {
 		bpfInstruction{code: unix.BPF_JMP | unix.BPF_JNE | unix.BPF_K, dst: 2, imm: bpfType},
 	)
 	if hasAccess {
+		// Use R1 as a temp var: R1 = R3 & bpfAccess.
 		p.insts = append(p.insts,
-			// if (R3 & bpfAccess != R3 /* use R1 as a temp var */) goto next
 			bpfInstruction{code: unix.BPF_ALU | unix.BPF_MOV | unix.BPF_X, dst: 1, src: 3},
 			bpfInstruction{code: unix.BPF_ALU | unix.BPF_AND | unix.BPF_K, dst: 1, imm: bpfAccess},
-			bpfInstruction{code: unix.BPF_JMP | unix.BPF_JNE | unix.BPF_X, dst: 1, src: 3},
 		)
+		if rule.Allow {
+			// An allow rule applies if all of the requested accesses
+			// are allowed by the rule.
+			//
+			// if (R1 != R3) goto next
+			p.insts = append(p.insts,
+				bpfInstruction{code: unix.BPF_JMP | unix.BPF_JNE | unix.BPF_X, dst: 1, src: 3},
+			)
+		} else {
+			// A deny rule applies if any of the requested accesses is
+			// denied by the rule (this is what cgroup v1 does). Otherwise,
+			// say, "deny w" does not apply to an open with O_RDWR.
+			//
+			// if (R1 == 0) goto next
+			p.insts = append(p.insts,
+				bpfInstruction{code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, dst: 1, imm: 0},
+			)
+		}
 	}
 	if hasMajor {
 		p.insts = append(p.insts,
@@ -171,7 +188,8 @@ func (p *program) appendRule(rule *devices.Rule) error {
 	// instructions, so these offsets always fit in an int16.
 	for i := first; i < len(p.insts); i++ {
 		switch p.insts[i].code {
-		case unix.BPF_JMP | unix.BPF_JNE | unix.BPF_K, unix.BPF_JMP | unix.BPF_JNE | unix.BPF_X:
+		case unix.BPF_JMP | unix.BPF_JNE | unix.BPF_K, unix.BPF_JMP | unix.BPF_JNE | unix.BPF_X,
+			unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K:
 			p.insts[i].offset = int16(len(p.insts) - i - 1)
 		}
 	}
