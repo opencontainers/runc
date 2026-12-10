@@ -112,6 +112,30 @@ function teardown() {
 	run -0 runc exec test_allow_block sh -c 'fdisk -l '"$device"''
 }
 
+@test "runc run [device cgroup deny w, allow all else]" {
+	requires root
+
+	update_config ' .linux.resources.devices = [{"allow": true, "access": "rwm"},{"allow": false, "type": "c", "major": 1, "minor": 11, "access": "w"}]
+			| .linux.devices = [{"path": "/dev/kmsg", "type": "c", "major": 1, "minor": 11}]
+			| .process.args |= ["sh"]
+			| .process.capabilities.bounding += ["CAP_SYSLOG"]
+			| .process.capabilities.effective += ["CAP_SYSLOG"]
+			| .process.capabilities.permitted += ["CAP_SYSLOG"]'
+
+	run -0 runc run -d --console-socket "$CONSOLE_SOCKET" test_deny_w
+
+	# Read is allowed.
+	run -0 runc exec test_deny_w sh -c 'exec 3</dev/kmsg'
+
+	# Write is denied.
+	run -1 runc exec test_deny_w sh -c 'exec 3>/dev/kmsg'
+	assert_output --partial 'Operation not permitted'
+
+	# Read and write is denied, too.
+	run -1 runc exec test_deny_w sh -c 'exec 3<>/dev/kmsg'
+	assert_output --partial 'Operation not permitted'
+}
+
 # https://github.com/opencontainers/runc/issues/3551
 @test "runc exec vs systemctl daemon-reload" {
 	requires systemd root
