@@ -84,6 +84,23 @@ func (l *linuxStandardInit) Init() error {
 		return err
 	}
 
+	// The prestart and createRuntime hooks (which our parent runs when asked
+	// to by prepareRootfs) can add network devices to our network namespace
+	// and set them up. Once a device is up, the kernel acts upon what it
+	// receives (say, an IPv6 router advertisement) according to the sysctls
+	// of that moment, and setting a sysctl later does not undo that. So, the
+	// net.* sysctls have to be in effect before the hooks run. Those which do
+	// not exist yet (such as the ones of a device that a hook is going to
+	// add, which inherits the "default" ones set here) are skipped; they are
+	// set, or reported as missing, by WriteSysctls below.
+	if l.config.Config.HasHook(configs.Prestart, configs.CreateRuntime) {
+		if sysctls := netSysctls(l.config.Config.Sysctl); len(sysctls) > 0 {
+			if err := sys.WriteExistingSysctls(sysctls); err != nil {
+				return err
+			}
+		}
+	}
+
 	// initialises the labeling system
 	selinux.GetEnabled()
 
