@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed ###
+- Updated static release binaries to [libseccomp 2.6.2][], which fixes a few
+  security issues. (#5655)
+
+[libseccomp 2.6.2]: https://github.com/seccomp/libseccomp/releases/tag/v2.6.2
+
 ### Deprecated ###
 - The `libcontainer/system` and `libcontainer/system/kernelversion` packages
   are deprecated, as they are only used by runc itself. They have been moved to
