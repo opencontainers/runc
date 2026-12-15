@@ -56,7 +56,6 @@ function generate_cargo_config() {
 		cat <<-EOF
 			[target.$rust_target]
 			linker = "$target_gcc"
-			rustflags = ["-L", "$(rustc --print sysroot)/lib/rustlib/$rust_target/lib"]
 		EOF
 	done
 }
