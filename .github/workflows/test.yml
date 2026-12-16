@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 env:
-  LIBPATHRS_VERSION: "0.2.6"
+  LIBPATHRS_VERSION: "0.2.7"
   # Don't ignore C warnings. Note that the output of "go env CGO_CFLAGS" by default is "-g -O2", so we keep them.
   CGO_CFLAGS: -g -O2 -Werror
   # Allow potentially unsafe tests.
@@ -104,6 +104,7 @@ jobs:
     - name: install libpathrs ${{ env.LIBPATHRS_VERSION }}
       if: ${{ matrix.libpathrs != '' }}
       run: |
+        rustup component add rust-src
         sudo -E PATH="$PATH" ./script/build-libpathrs.sh "$LIBPATHRS_VERSION" /usr
 
     - name: remove libpathrs build tag
@@ -227,10 +228,10 @@ jobs:
         # provide. The solution is to create a symlink ourselves. GCC 14 fixed
         # this, see <https://gcc.gnu.org/bugzilla/show_bug.cgi?id=111605>.
         ln -sv "$(which ld.lld)" /usr/local/bin/i686-linux-gnu-ld.lld
-    - run: rustup target add i686-unknown-linux-gnu
 
     - name: install libpathrs ${{ env.LIBPATHRS_VERSION }}
       run: |
+        rustup component add rust-src
         sudo -E PATH="$PATH" ./script/build-libpathrs.sh "$LIBPATHRS_VERSION" /usr 386
         sudo ldconfig /usr/386/lib
 
@@ -352,6 +353,7 @@ jobs:
 
     - name: install libpathrs ${{ env.LIBPATHRS_VERSION }}
       run: |
+        rustup component add rust-src
         sudo -E PATH="$PATH" ./script/build-libpathrs.sh "$LIBPATHRS_VERSION" /usr
 
     - name: install go

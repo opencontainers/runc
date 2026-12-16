@@ -18,6 +18,13 @@ set -xEeuo pipefail
 # shellcheck source=./script/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+# By default, rebuild the Rust standard library without backtrace support
+# (which makes libpathrs significantly smaller). To disable this, set
+# LIBPATHRS_LIBSTD_NO_BACKTRACE="". Note that cross-compiling then requires
+# a prebuilt libstd for each target (libstd-rust-dev:<arch>, not installed
+# by our Dockerfile).
+: "${LIBPATHRS_LIBSTD_NO_BACKTRACE=1}"
+
 PLATFORM="$(get_platform)"
 
 declare -A GOARCH_TO_RUST_TARGET=(
@@ -46,6 +53,7 @@ declare -A RUST_TARGET_TO_CC=(
 declare -A LIBPATHRS_SHA256=(
 	["0.2.5"]=f8f4a9419eb839cd5decbd120b65f0495bf6eac07155477fe39a8c2a23da589d
 	["0.2.6"]=7b1e3a2c3cc0bd9f94187edbb6d1ba9737deb2bf7f724df1ee37653ea405b2b0
+	["0.2.7"]=a9ea171854601347b9472394ee003313a6b765e304843b37e05ddfef9ae1a595
 )
 
 function generate_cargo_config() {
@@ -56,7 +64,6 @@ function generate_cargo_config() {
 		cat <<-EOF
 			[target.$rust_target]
 			linker = "$target_gcc"
-			rustflags = ["-L", "$(rustc --print sysroot)/lib/rustlib/$rust_target/lib"]
 		EOF
 	done
 }
@@ -90,6 +97,20 @@ function build_libpathrs() {
 		export CARGO="cargo auditable"
 	fi
 	local extra_cargo_flags=("--locked")
+
+	if [ -n "$LIBPATHRS_LIBSTD_NO_BACKTRACE" ]; then
+		local rust_src
+		rust_src="$(rustc --print sysroot)/lib/rustlib/src/rust/library"
+		if ! [ -d "$rust_src" ]; then
+			echo "LIBPATHRS_LIBSTD_NO_BACKTRACE requires rust-src ($rust_src missing)." >&2
+			echo "Install it (rustup component add rust-src, or the distro rust-src package)," >&2
+			echo "or set LIBPATHRS_LIBSTD_NO_BACKTRACE= to disable." >&2
+			return 1
+		fi
+		# Allow the use of -Zbuild-std with stable Rust.
+		export RUSTC_BOOTSTRAP=1
+		export LIBPATHRS_LIBSTD_NO_BACKTRACE
+	fi
 
 	# If we are being asked to install this in a system library directory
 	# (i.e., --prefix=/usr or something similar), the correct place to put
