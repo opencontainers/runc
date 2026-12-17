@@ -28,3 +28,5 @@ require (
 )
 
 require github.com/aperturerobotics/protobuf-go-lite v0.19.0 // indirect
+
+replace github.com/opencontainers/cgroups => github.com/kolyshkin/oc-cgroups v0.0.8-0.20261205090549-20281f490c97

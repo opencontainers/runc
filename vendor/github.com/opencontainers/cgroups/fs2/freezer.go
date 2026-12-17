@@ -13,7 +13,7 @@ import (
 	"github.com/opencontainers/cgroups"
 )
 
-func setFreezer(dirPath string, state cgroups.FreezerState) error {
+func setFreezer(dirPath string, state cgroups.FreezerState) (retErr error) {
 	var stateStr string
 	switch state {
 	case cgroups.Undefined:
@@ -37,6 +37,15 @@ func setFreezer(dirPath string, state cgroups.FreezerState) error {
 		return fmt.Errorf("freezer not supported: %w", err)
 	}
 	defer fd.Close()
+
+	if state == cgroups.Frozen {
+		defer func() {
+			if retErr != nil {
+				// Don't leave the cgroup in the freezing state.
+				_ = cgroups.WriteFile(dirPath, "cgroup.freeze", "0")
+			}
+		}()
+	}
 
 	if _, err := fd.WriteString(stateStr); err != nil {
 		return err
