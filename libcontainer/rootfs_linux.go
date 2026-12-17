@@ -487,6 +487,12 @@ func doTmpfsCopyUp(m mountEntry, mountLabel string) (Err error) {
 		if err := fileutils.CopyDirectory(dstFd+"/", tmpDir); err != nil {
 			return fmt.Errorf("tmpcopyup: failed to copy %s to %s (%s): %w", m.Destination, dstFd, tmpDir, err)
 		}
+		// Only now can the recursive mount attributes be applied (rro would
+		// have made the copy above fail). hostMount.dstFile is a handle to
+		// the tmpfs mount, which keeps its attributes when it is moved.
+		if err := setRecAttr(hostMount); err != nil {
+			return fmt.Errorf("tmpcopyup: %w", err)
+		}
 		// Now move the mount into the container.
 		if err := mountViaFds(tmpDir, nil, m.Destination, dstFd, "", unix.MS_MOVE, ""); err != nil {
 			return fmt.Errorf("tmpcopyup: failed to move mount: %w", err)
@@ -649,7 +655,10 @@ func mountToRootfs(c *mountConfig, m mountEntry) error {
 		// "proc" and "sys" mounts need special handling (without resolving the
 		// destination) to avoid attacks.
 		m.dstFile = dstFile
-		return m.mountPropagate(c.root, "")
+		if err := m.mountPropagate(c.root, ""); err != nil {
+			return err
+		}
+		return setRecAttr(m)
 	}
 
 	mountLabel := c.label
@@ -662,17 +671,21 @@ func mountToRootfs(c *mountConfig, m mountEntry) error {
 		if err := m.mountPropagate(c.root, ""); err != nil {
 			return err
 		}
-		return utils.WithProcfdFile(m.dstFile, func(dstFd string) error {
+		if err := utils.WithProcfdFile(m.dstFile, func(dstFd string) error {
 			return label.SetFileLabel(dstFd, mountLabel)
-		})
-	case "tmpfs":
-		var err error
-		if m.Extensions&configs.EXT_COPYUP == configs.EXT_COPYUP {
-			err = doTmpfsCopyUp(m, mountLabel)
-		} else {
-			err = m.mountPropagate(c.root, mountLabel)
+		}); err != nil {
+			return err
 		}
-		return err
+		return setRecAttr(m)
+	case "tmpfs":
+		if m.Extensions&configs.EXT_COPYUP == configs.EXT_COPYUP {
+			// doTmpfsCopyUp applies m.RecAttr itself.
+			return doTmpfsCopyUp(m, mountLabel)
+		}
+		if err := m.mountPropagate(c.root, mountLabel); err != nil {
+			return err
+		}
+		return setRecAttr(m)
 	case "bind":
 		// open_tree()-related shenanigans are all handled in mountViaFds.
 		if err := m.mountPropagate(c.root, mountLabel); err != nil {
@@ -783,12 +796,31 @@ func mountToRootfs(c *mountConfig, m mountEntry) error {
 		}
 		return setRecAttr(m)
 	case "cgroup":
+		var err error
 		if cgroups.IsCgroup2UnifiedMode() {
-			return mountCgroupV2(m, c)
+			err = mountCgroupV2(m, c)
+		} else {
+			err = mountCgroupV1(m, c)
 		}
-		return mountCgroupV1(m, c)
+		if err != nil || m.RecAttr == nil {
+			return err
+		}
+		// Unlike mountPropagate, the above does not update m.dstFile, which is
+		// still a handle to the mountpoint rather than to the mount on top of
+		// it (for cgroup v1, this is the tmpfs all the hierarchies are mounted
+		// in, so they are all covered by AT_RECURSIVE).
+		newDstFile, err := reopenAfterMount(c.root, m.dstFile, unix.O_PATH)
+		if err != nil {
+			return fmt.Errorf("reopen mountpoint after mount: %w", err)
+		}
+		_ = m.dstFile.Close()
+		m.dstFile = newDstFile
+		return setRecAttr(m)
 	default:
-		return m.mountPropagate(c.root, mountLabel)
+		if err := m.mountPropagate(c.root, mountLabel); err != nil {
+			return err
+		}
+		return setRecAttr(m)
 	}
 }
 
@@ -1324,6 +1356,15 @@ func remountReadonly(m *configs.Mount) error {
 			}
 			return err
 		}
+		// The remount above has replaced all the attributes of the mount with
+		// those in m.Flags, so the ones from m.RecAttr need to be set again.
+		// They were already applied recursively when the mount was set up,
+		// and the remount only affected this one mount.
+		if m.RecAttr != nil {
+			if err := unix.MountSetattr(unix.AT_FDCWD, dest, 0, m.RecAttr); err != nil {
+				return &os.PathError{Op: "mount_setattr", Path: dest, Err: err}
+			}
+		}
 		return nil
 	}
 	return fmt.Errorf("unable to mount %s as readonly max retries reached", dest)
@@ -1547,6 +1588,9 @@ func (m *mountEntry) mountPropagate(rootFd *os.File, mountLabel string) error {
 	return nil
 }
 
+// setRecAttr applies the recursive mount attributes (rro, rnosuid, ...) of m,
+// if any. It must be called for every type of mount (they are not specific to
+// bind-mounts), once m.dstFile is a handle to the new mount.
 func setRecAttr(m mountEntry) error {
 	if m.RecAttr == nil {
 		return nil
