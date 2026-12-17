@@ -2,8 +2,6 @@ package system
 
 import (
 	"syscall"
-
-	"github.com/opencontainers/runc/internal/sys"
 )
 
 // ClearRlimitNofileCache clears go runtime's nofile rlimit cache. The argument
@@ -12,5 +10,7 @@ import (
 // Deprecated: This function is deprecated and has been moved to an internal
 // package. It will be removed in runc 1.8.
 func ClearRlimitNofileCache(lim *syscall.Rlimit) {
-	sys.ClearRlimitNofileCache(lim)
+	// Ignore the return values since we only need to clean the cache,
+	// the limit is going to be set via unix.Prlimit elsewhere.
+	_ = syscall.Setrlimit(syscall.RLIMIT_NOFILE, lim)
 }
