@@ -30,8 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Using `/` as container rootfs is now refused. Previously, it failed with a
   mount namespace, and without one, container mounts (such as `/proc`) were
   mounted on top of the host ones. (#5535, #5645)
+- Updated to [libpathrs 0.2.7][], which includes quite a few fixes for panics
+  on older and custom kernels, as well as resolving some s390x build issues.
+  (#5644)
 
 [libseccomp 2.6.2]: https://github.com/seccomp/libseccomp/releases/tag/v2.6.2
+[libpathrs 0.2.7]: https://github.com/cyphar/libpathrs/releases/tag/v0.2.7
 
 ## [1.5.3] - 2026-11-12
 
