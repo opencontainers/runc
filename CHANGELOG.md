@@ -9,8 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed ###
 - Updated static release binaries to [libseccomp 2.6.2][], which fixes a few
   security issues. (#5655, #5656)
+- Updated to [libpathrs 0.2.7][], which includes quite a few fixes for panics
+  on older and custom kernels, as well as resolving some s390x build issues.
+  (#5644)
 
 [libseccomp 2.6.2]: https://github.com/seccomp/libseccomp/releases/tag/v2.6.2
+[libpathrs 0.2.7]: https://github.com/cyphar/libpathrs/releases/tag/v0.2.7
 
 ## [1.6.0] - 2026-11-27
 

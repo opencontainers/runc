@@ -11,7 +11,7 @@
 
 ARG GO_VERSION=1.26
 ARG BATS_VERSION=v1.12.0
-ARG LIBPATHRS_VERSION=0.2.6
+ARG LIBPATHRS_VERSION=0.2.7
 
 FROM golang:${GO_VERSION}-trixie
 ARG DEBIAN_FRONTEND=noninteractive
@@ -37,6 +37,7 @@ RUN KEYFILE=/usr/share/keyrings/criu-repo-keyring.gpg; \
         pkg-config \
         podman \
         python3-minimal \
+        rust-src \
         strace \
         sudo \
         uidmap \
