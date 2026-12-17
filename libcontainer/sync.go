@@ -21,6 +21,10 @@ type syncType string
 //
 //	     [  child  ] <-> [   parent   ]
 //
+//	procRootfsMounted   --> [remember rootfs mount ID]
+//	  Arg: uint64
+//	                    --- no return synchronisation
+//
 //	procMountPlease      --> [open(2) or open_tree(2) and configure mount]
 //	  Arg: configs.Mount
 //	                     <-- procMountFd
@@ -39,15 +43,16 @@ type syncType string
 //	procSeccomp --> [grab seccomp fd with pidfd_getfd()]
 //	            <-- procSeccompDone
 const (
-	procError       syncType = "procError"
-	procReady       syncType = "procReady"
-	procRun         syncType = "procRun"
-	procHooks       syncType = "procHooks"
-	procHooksDone   syncType = "procHooksDone"
-	procMountPlease syncType = "procMountPlease"
-	procMountFd     syncType = "procMountFd"
-	procSeccomp     syncType = "procSeccomp"
-	procSeccompDone syncType = "procSeccompDone"
+	procError         syncType = "procError"
+	procRootfsMounted syncType = "procRootfsMounted"
+	procReady         syncType = "procReady"
+	procRun           syncType = "procRun"
+	procHooks         syncType = "procHooks"
+	procHooksDone     syncType = "procHooksDone"
+	procMountPlease   syncType = "procMountPlease"
+	procMountFd       syncType = "procMountFd"
+	procSeccomp       syncType = "procSeccomp"
+	procSeccompDone   syncType = "procSeccompDone"
 )
 
 type syncFlags int
