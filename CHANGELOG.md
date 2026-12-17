@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated to [libpathrs 0.2.7][], which includes quite a few fixes for panics
   on older and custom kernels, as well as resolving some s390x build issues.
   (#5644)
+- `make static` now produces static PIE binaries on all architectures where
+  the C toolchain supports it, rather than only on amd64 and arm64. In
+  particular, 386, riscv64 and s390x release binaries are now static PIE.
+  (#5627)
 
 [libseccomp 2.6.2]: https://github.com/seccomp/libseccomp/releases/tag/v2.6.2
 [libpathrs 0.2.7]: https://github.com/cyphar/libpathrs/releases/tag/v0.2.7
