@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,7 +16,6 @@ import (
 	"github.com/cyphar/filepath-securejoin/pathrs-lite/procfs"
 	"github.com/moby/sys/mountinfo"
 	"github.com/moby/sys/userns"
-	"github.com/mrunalp/fileutils"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	"github.com/opencontainers/selinux/go-selinux/label"
 	"github.com/sirupsen/logrus"
@@ -40,6 +40,14 @@ type mountConfig struct {
 	cgroup2Path     string
 	rootlessCgroups bool
 	cgroupns        bool
+	// roMounts are the mounts to be remounted read-only by finalizeRootfs.
+	roMounts []roMount
+}
+
+// roMount is a mount which has to be remounted read-only later.
+type roMount struct {
+	*configs.Mount
+	file *os.File // A handle to the mount.
 }
 
 // mountEntry contains mount data specific to a mount point.
@@ -167,14 +175,14 @@ func setupAndMountToRootfs(pipe *syncSocket, config *configs.Config, mountConfig
 // prepareRootfs sets up the devices, mount points, and filesystems for use
 // inside a new mount namespace. It doesn't set anything as ro. You must call
 // finalizeRootfs after this function to finish setting up the rootfs.
-func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
+func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (_ []roMount, err error) {
 	config := iConfig.Config
 	prepare := prepareRoot
 	if !config.Namespaces.Contains(configs.NEWNS) {
 		prepare = prepareRootInHostMountNS
 	}
 	if err := prepare(config); err != nil {
-		return fmt.Errorf("error preparing rootfs: %w", err)
+		return nil, fmt.Errorf("error preparing rootfs: %w", err)
 	}
 
 	// Pre-open rootfs. NOTE that if we need to re-enable support for mounting
@@ -182,7 +190,7 @@ func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 	// after such mounts.
 	rootFd, err := os.OpenFile(config.Rootfs, unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_PATH, 0)
 	if err != nil {
-		return fmt.Errorf("open rootfs handle: %w", err)
+		return nil, fmt.Errorf("open rootfs handle: %w", err)
 	}
 	defer rootFd.Close()
 
@@ -195,14 +203,14 @@ func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 	}
 	for _, m := range config.Mounts {
 		if err := setupAndMountToRootfs(pipe, config, mountConfig, m); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	setupDev := needsSetupDev(config)
 	if setupDev {
 		if err := doSetupDev(rootFd, config); err != nil {
-			return fmt.Errorf("configuring container /dev: %w", err)
+			return nil, fmt.Errorf("configuring container /dev: %w", err)
 		}
 	}
 
@@ -212,7 +220,7 @@ func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 	// manipulations.
 	// Note that iConfig.Cwd is not guaranteed to exist here.
 	if err := syncParentHooks(pipe); err != nil {
-		return err
+		return nil, err
 	}
 
 	// The reason these operations are done here rather than in finalizeRootfs
@@ -224,14 +232,14 @@ func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 	// operation not being perfectly split).
 
 	if err := unix.Fchdir(int(rootFd.Fd())); err != nil {
-		return &os.PathError{Op: "chdir", Path: config.Rootfs, Err: err}
+		return nil, &os.PathError{Op: "chdir", Path: config.Rootfs, Err: err}
 	}
 
 	if s := iConfig.SpecState; s != nil {
 		s.Pid = unix.Getpid()
 		s.Status = specs.StateCreating
 		if err := iConfig.Config.Hooks.Run(configs.CreateContainer, s); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -243,7 +251,7 @@ func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 		err = chroot()
 	}
 	if err != nil {
-		return fmt.Errorf("error jailing process inside rootfs: %w", err)
+		return nil, fmt.Errorf("error jailing process inside rootfs: %w", err)
 	}
 	rootFd.Close()
 
@@ -255,13 +263,13 @@ func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 	// MS_PRIVATE or MS_SLAVE is skipped as rootfsParentMountPropagation() is already called.
 	if config.RootPropagation != 0 && config.RootPropagation&(unix.MS_PRIVATE|unix.MS_SLAVE) == 0 {
 		if err := mount("", "/", "", uintptr(config.RootPropagation), ""); err != nil {
-			return fmt.Errorf("unable to apply root propagation flags: %w", err)
+			return nil, fmt.Errorf("unable to apply root propagation flags: %w", err)
 		}
 	}
 
 	if setupDev {
 		if err := reOpenDevNull(); err != nil {
-			return fmt.Errorf("error reopening /dev/null inside container: %w", err)
+			return nil, fmt.Errorf("error reopening /dev/null inside container: %w", err)
 		}
 	}
 
@@ -269,24 +277,23 @@ func prepareRootfs(pipe *syncSocket, iConfig *initConfig) (err error) {
 		// Note that spec.Process.Cwd can contain unclean value like  "../../../../foo/bar...".
 		// However, we are safe to call MkDirAll directly because we are in the jail here.
 		if err := os.MkdirAll(cwd, 0o755); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	return nil
+	return mountConfig.roMounts, nil
 }
 
 // finalizeRootfs sets anything to ro if necessary. You must call
 // prepareRootfs first.
-func finalizeRootfs(config *configs.Config) (err error) {
+func finalizeRootfs(config *configs.Config, roMounts []roMount) (err error) {
 	// All tmpfs mounts and /dev were previously mounted as rw
 	// by mountPropagate. Remount them read-only as requested.
-	for _, m := range config.Mounts {
-		if m.IsReadonlyDeferred() {
-			if err := remountReadonly(m); err != nil {
-				return err
-			}
+	for _, m := range roMounts {
+		if err := remountReadonly(m); err != nil {
+			return err
 		}
+		_ = m.file.Close()
 	}
 
 	// set rootfs ( / ) as readonly
@@ -437,7 +444,9 @@ func mountCgroupV2(m mountEntry, c *mountConfig) error {
 	return err
 }
 
-func doTmpfsCopyUp(m mountEntry, mountLabel string) (Err error) {
+// doTmpfsCopyUp mounts a tmpfs with a copy of the contents of the mountpoint.
+// On success, m.dstFile is replaced with a handle to the tmpfs.
+func doTmpfsCopyUp(m *mountEntry, mountLabel string) (Err error) {
 	// Set up a scratch dir for the tmpfs on the host.
 	tmpdir, err := prepareTmp("/tmp")
 	if err != nil {
@@ -472,27 +481,170 @@ func doTmpfsCopyUp(m mountEntry, mountLabel string) (Err error) {
 		return err
 	}
 	hostRootFd.Close()
+
+	// mountPropagate has replaced hostMount.dstFile with a handle to the root
+	// of the new tmpfs. Do not look up tmpDir by its path from now on: it is
+	// in the host's /tmp, which other containers may be able to write to.
+	tmpfs := hostMount.dstFile
 	defer func() {
 		if Err != nil {
-			if err := unmount(tmpDir, unix.MNT_DETACH); err != nil {
+			defer tmpfs.Close()
+			if err := utils.WithProcfdFile(tmpfs, func(fd string) error {
+				return unmount(fd, unix.MNT_DETACH)
+			}); err != nil {
 				logrus.Warnf("tmpcopyup: %v", err)
 			}
 		}
 	}()
 
-	return utils.WithProcfdFile(m.dstFile, func(dstFd string) (Err error) {
-		// Copy the container data to the host tmpdir. We append "/" to force
-		// CopyDirectory to resolve the symlink rather than trying to copy the
-		// symlink itself.
-		if err := fileutils.CopyDirectory(dstFd+"/", tmpDir); err != nil {
-			return fmt.Errorf("tmpcopyup: failed to copy %s to %s (%s): %w", m.Destination, dstFd, tmpDir, err)
-		}
+	// Copy the container data to the host tmpdir.
+	srcDir, err := pathrs.Reopen(m.dstFile, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC)
+	if err != nil {
+		return fmt.Errorf("tmpcopyup: failed to open %s: %w", m.Destination, err)
+	}
+	defer srcDir.Close()
+	if err := copyDir(srcDir, tmpfs); err != nil {
+		return fmt.Errorf("tmpcopyup: failed to copy %s to %s: %w", m.Destination, tmpDir, err)
+	}
+
+	if err := utils.WithProcfdFile(m.dstFile, func(dstFd string) error {
 		// Now move the mount into the container.
-		if err := mountViaFds(tmpDir, nil, m.Destination, dstFd, "", unix.MS_MOVE, ""); err != nil {
+		src := &mountSource{Type: mountSourcePlain, file: tmpfs}
+		if err := mountViaFds(tmpDir, src, m.Destination, dstFd, "", unix.MS_MOVE, ""); err != nil {
 			return fmt.Errorf("tmpcopyup: failed to move mount: %w", err)
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	_ = m.dstFile.Close()
+	m.dstFile = tmpfs
+	return nil
+}
+
+// copyDir copies the contents of the directory src into the directory dst,
+// keeping the type, the owner and the mode of everything it copies.
+//
+// The source belongs to the container and can be modified while it is being
+// copied, so no path is resolved here. An entry is only ever looked up by its
+// name in the handle of its parent directory, and is never followed if it is
+// a symlink. Nothing that already exists in dst is opened or replaced, so a
+// name that a modified source directory lists twice is an error.
+func copyDir(src, dst *os.File) error {
+	names, err := src.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := copyDirEntry(src, dst, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyDirEntry(srcDir, dstDir *os.File, name string) error {
+	// Get a handle to the source first, so that what we copy is the inode we
+	// have checked the type of, whatever its name is made to refer to later.
+	src, err := utils.Openat(srcDir, name, unix.O_PATH|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", srcDir.Name()+"/"+name, err)
+	}
+	defer src.Close()
+
+	var st unix.Stat_t
+	if err := unix.Fstat(int(src.Fd()), &st); err != nil {
+		return &os.PathError{Op: "fstat", Path: src.Name(), Err: err}
+	}
+	var (
+		dstDirFd = int(dstDir.Fd())
+		dstPath  = dstDir.Name() + "/" + name
+		uid, gid = int(st.Uid), int(st.Gid)
+		mode     = st.Mode &^ unix.S_IFMT
+	)
+
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFDIR:
+		if err := unix.Mkdirat(dstDirFd, name, 0o700); err != nil {
+			return &os.PathError{Op: "mkdirat", Path: dstPath, Err: err}
+		}
+		dst, err := utils.Openat(dstDir, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+		if err != nil {
+			return fmt.Errorf("open %s: %w", dstPath, err)
+		}
+		defer dst.Close()
+		srcSubdir, err := pathrs.Reopen(src, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC)
+		if err != nil {
+			return fmt.Errorf("reopen %s: %w", src.Name(), err)
+		}
+		defer srcSubdir.Close()
+		// Keep as few handles as possible open while descending.
+		src.Close()
+		if err := copyDir(srcSubdir, dst); err != nil {
+			return err
+		}
+		return fchownFchmod(dst, uid, gid, mode)
+	case unix.S_IFREG:
+		srcFile, err := pathrs.Reopen(src, unix.O_RDONLY|unix.O_CLOEXEC)
+		if err != nil {
+			return fmt.Errorf("reopen %s: %w", src.Name(), err)
+		}
+		defer srcFile.Close()
+		dst, err := utils.Openat(dstDir, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW, 0o600)
+		if err != nil {
+			return fmt.Errorf("create %s: %w", dstPath, err)
+		}
+		defer dst.Close()
+		if _, err := io.Copy(dst, srcFile); err != nil {
+			return err
+		}
+		if err := fchownFchmod(dst, uid, gid, mode); err != nil {
+			return err
+		}
+		return dst.Close()
+	case unix.S_IFLNK:
+		target, err := linux.Readlinkat(src, "")
+		if err != nil {
+			return err
+		}
+		if err := unix.Symlinkat(target, dstDirFd, name); err != nil {
+			return &os.PathError{Op: "symlinkat", Path: dstPath, Err: err}
+		}
+		if err := unix.Fchownat(dstDirFd, name, uid, gid, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return &os.PathError{Op: "fchownat", Path: dstPath, Err: err}
+		}
+		return nil
+	default:
+		// A device node, a FIFO or a socket. These must not be opened, so use
+		// an O_PATH handle to chown and chmod.
+		if err := unix.Mknodat(dstDirFd, name, st.Mode, int(st.Rdev)); err != nil {
+			return &os.PathError{Op: "mknodat", Path: dstPath, Err: err}
+		}
+		dst, err := utils.Openat(dstDir, name, unix.O_PATH|unix.O_NOFOLLOW, 0)
+		if err != nil {
+			return fmt.Errorf("open %s: %w", dstPath, err)
+		}
+		defer dst.Close()
+		if err := unix.Fchownat(int(dst.Fd()), "", uid, gid, unix.AT_EMPTY_PATH); err != nil {
+			return &os.PathError{Op: "fchownat", Path: dstPath, Err: err}
+		}
+		return utils.WithProcfdFile(dst, func(dstFd string) error {
+			if err := unix.Chmod(dstFd, mode); err != nil {
+				return &os.PathError{Op: "chmod", Path: dstPath, Err: err}
+			}
+			return nil
+		})
+	}
+}
+
+func fchownFchmod(f *os.File, uid, gid int, mode uint32) error {
+	if err := unix.Fchown(int(f.Fd()), uid, gid); err != nil {
+		return &os.PathError{Op: "fchown", Path: f.Name(), Err: err}
+	}
+	if err := unix.Fchmod(int(f.Fd()), mode); err != nil {
+		return &os.PathError{Op: "fchmod", Path: f.Name(), Err: err}
+	}
+	return nil
 }
 
 const (
@@ -611,8 +763,24 @@ func (m *mountEntry) createOpenMountpoint(root *os.File) (Err error) {
 	return nil
 }
 
-func mountToRootfs(c *mountConfig, m mountEntry) error {
+func mountToRootfs(c *mountConfig, m mountEntry) (Err error) {
 	defer func() {
+		if Err == nil && m.IsReadonlyDeferred() {
+			if m.Device == "cgroup" {
+				// m.dstFile is underneath the mount.
+				file, err := openMountOver(m.dstFile)
+				_ = m.dstFile.Close()
+				if err != nil {
+					m.dstFile = nil
+					Err = err
+					return
+				}
+				m.dstFile = file
+			}
+			// Keep the handle for finalizeRootfs.
+			c.roMounts = append(c.roMounts, roMount{Mount: m.Mount, file: m.dstFile})
+			return
+		}
 		if m.dstFile != nil {
 			_ = m.dstFile.Close()
 			m.dstFile = nil
@@ -645,7 +813,6 @@ func mountToRootfs(c *mountConfig, m mountEntry) error {
 		if err != nil {
 			return err
 		}
-		defer dstFile.Close()
 		// "proc" and "sys" mounts need special handling (without resolving the
 		// destination) to avoid attacks.
 		m.dstFile = dstFile
@@ -668,7 +835,7 @@ func mountToRootfs(c *mountConfig, m mountEntry) error {
 	case "tmpfs":
 		var err error
 		if m.Extensions&configs.EXT_COPYUP == configs.EXT_COPYUP {
-			err = doTmpfsCopyUp(m, mountLabel)
+			err = doTmpfsCopyUp(&m, mountLabel)
 		} else {
 			err = m.mountPropagate(c.root, mountLabel)
 		}
@@ -1304,7 +1471,25 @@ func readonlyPath(path string) error {
 }
 
 // remountReadonly will remount an existing mount point and ensure that it is read-only.
-func remountReadonly(m *configs.Mount) error {
+//
+// The mount is not looked up by its path, as it can be changed by another
+// container to lead to a different mount. As the container might not have
+// /proc mounted, this uses the current directory rather than /proc/self/fd.
+func remountReadonly(m roMount) (Err error) {
+	cwd, err := os.OpenFile(".", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer cwd.Close()
+	if err := unix.Fchdir(int(m.file.Fd())); err != nil {
+		return &os.PathError{Op: "fchdir", Path: m.Destination, Err: err}
+	}
+	defer func() {
+		if err := unix.Fchdir(int(cwd.Fd())); err != nil && Err == nil {
+			Err = &os.PathError{Op: "fchdir", Path: cwd.Name(), Err: err}
+		}
+	}()
+
 	var (
 		dest  = m.Destination
 		flags = m.Flags
@@ -1317,7 +1502,7 @@ func remountReadonly(m *configs.Mount) error {
 		// nosuid, etc.). So, let's use that case so that we can do
 		// this re-mount without failing in a userns.
 		flags |= unix.MS_REMOUNT | unix.MS_BIND | unix.MS_RDONLY
-		if err := mount("", dest, "", uintptr(flags), ""); err != nil {
+		if err := mountViaFds("", nil, dest, ".", "", uintptr(flags), ""); err != nil {
 			if errors.Is(err, unix.EBUSY) {
 				time.Sleep(100 * time.Millisecond)
 				continue
@@ -1460,6 +1645,57 @@ func maskPaths(rootFs string, paths []string, mountLabel string) error {
 	return nil
 }
 
+// openMountOver returns an O_PATH handle to the root of the topmost mount on
+// the directory dir refers to, without looking up the path of dir again.
+//
+// This relies on ".." at the root of a lookup staying on the same directory,
+// but entering whatever is mounted there.
+func openMountOver(dir *os.File) (*os.File, error) {
+	const flags = unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC
+
+	fd, err := unix.Openat2(int(dir.Fd()), "..", &unix.OpenHow{
+		Flags:   flags,
+		Resolve: unix.RESOLVE_IN_ROOT,
+	})
+	if err != nil {
+		// Either there is no openat2, or it has failed with EAGAIN because of
+		// a concurrent rename. Achieve the same using chroot.
+		fd, err = openMountOverChroot(int(dir.Fd()), flags)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open mount on %s: %w", dir.Name(), err)
+	}
+	return os.NewFile(uintptr(fd), dir.Name()), nil
+}
+
+func openMountOverChroot(dirFd, flags int) (int, error) {
+	type result struct {
+		fd  int
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		// The thread gets its own root and cwd, and since it is never
+		// unlocked, Go terminates it rather than reuses it.
+		runtime.LockOSThread()
+		fd, err := func() (int, error) {
+			if err := unix.Unshare(unix.CLONE_FS); err != nil {
+				return -1, os.NewSyscallError("unshare", err)
+			}
+			if err := unix.Fchdir(dirFd); err != nil {
+				return -1, os.NewSyscallError("fchdir", err)
+			}
+			if err := unix.Chroot("."); err != nil {
+				return -1, os.NewSyscallError("chroot", err)
+			}
+			return linux.Open("/..", flags, 0)
+		}()
+		ch <- result{fd, err}
+	}()
+	res := <-ch
+	return res.fd, res.err
+}
+
 func reopenAfterMount(rootFd, f *os.File, flags int) (_ *os.File, Err error) {
 	fullPath, err := procfs.ProcSelfFdReadlink(f)
 	if err != nil {
@@ -1498,6 +1734,74 @@ func reopenAfterMount(rootFd, f *os.File, flags int) (_ *os.File, Err error) {
 	return reopened, nil
 }
 
+// mountAndOpen does the mount operation, and returns an O_PATH handle to the
+// mount it has created. The path of the mountpoint should not be looked up
+// again to get the handle, as it can be changed by another container to lead
+// to a different mount.
+func (m *mountEntry) mountAndOpen(rootFd *os.File, flags int, data string) (*os.File, error) {
+	st, err := m.dstFile.Stat()
+	if err != nil {
+		return nil, err
+	}
+
+	srcFile := m.srcFile
+	if !st.IsDir() && flags&unix.MS_BIND != 0 && (srcFile == nil || srcFile.Type == mountSourcePlain) {
+		// There is no way to get from a file to what is mounted on it, so
+		// have a handle to the mount before attaching it. If that does not
+		// work (e.g. no open_tree(2) before Linux 5.2), use mount(2).
+		if tree, err := m.openTree(flags); err != nil {
+			logrus.Debugf("open_tree %s (falling back to mount): %v", m.srcName(), err)
+		} else {
+			defer tree.Close()
+			srcFile = &mountSource{Type: mountSourceOpenTree, file: tree}
+		}
+	}
+
+	if err := utils.WithProcfdFile(m.dstFile, func(dstFd string) error {
+		return mountViaFds(m.Source, srcFile, m.Destination, dstFd, m.Device, uintptr(flags), data)
+	}); err != nil {
+		return nil, err
+	}
+
+	if srcFile != nil && srcFile.Type == mountSourceOpenTree {
+		fd, err := unix.FcntlInt(srcFile.file.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+		if err != nil {
+			return nil, fmt.Errorf("dup mount handle: %w", os.NewSyscallError("fcntl", err))
+		}
+		return os.NewFile(uintptr(fd), m.dstFile.Name()), nil
+	}
+	if st.IsDir() {
+		return openMountOver(m.dstFile)
+	}
+	newDstFile, err := reopenAfterMount(rootFd, m.dstFile, unix.O_PATH)
+	if err != nil {
+		return nil, fmt.Errorf("reopen mountpoint after mount: %w", err)
+	}
+	return newDstFile, nil
+}
+
+// openTree returns a detached copy of the bind mount source.
+func (m *mountEntry) openTree(flags int) (*os.File, error) {
+	var (
+		dirFd = unix.AT_FDCWD
+		path  = m.Source
+		how   = uint(unix.OPEN_TREE_CLONE | unix.OPEN_TREE_CLOEXEC)
+	)
+	if m.srcFile != nil {
+		dirFd = int(m.srcFile.file.Fd())
+		path = ""
+		how |= unix.AT_EMPTY_PATH
+	}
+	if flags&unix.MS_REC != 0 {
+		how |= unix.AT_RECURSIVE
+	}
+	fd, err := unix.OpenTree(dirFd, path, how)
+	if err != nil {
+		return nil, os.NewSyscallError("open_tree", err)
+	}
+	return os.NewFile(uintptr(fd), m.srcName()), nil
+}
+
 // Do the mount operation followed by additional mounts required to take care
 // of propagation flags. This will always be scoped inside the container rootfs.
 func (m *mountEntry) mountPropagate(rootFd *os.File, mountLabel string) error {
@@ -1513,22 +1817,9 @@ func (m *mountEntry) mountPropagate(rootFd *os.File, mountLabel string) error {
 		flags &= ^unix.MS_RDONLY
 	}
 
-	if err := utils.WithProcfdFile(m.dstFile, func(dstFd string) error {
-		return mountViaFds(m.Source, m.srcFile, m.Destination, dstFd, m.Device, uintptr(flags), data)
-	}); err != nil {
-		return err
-	}
-
-	// We need to re-open the mountpoint after doing the mount, in order for us
-	// to operate on the new mount we just created. However, we cannot use
-	// pathrs.Reopen because we need to re-resolve from the parent directory to
-	// get a new handle to the top mount.
-	//
-	// TODO: Use move_mount(2) on newer kernels so that this is no longer
-	// necessary on modern systems.
-	newDstFile, err := reopenAfterMount(rootFd, m.dstFile, unix.O_PATH)
+	newDstFile, err := m.mountAndOpen(rootFd, flags, data)
 	if err != nil {
-		return fmt.Errorf("reopen mountpoint after mount: %w", err)
+		return err
 	}
 	_ = m.dstFile.Close()
 	m.dstFile = newDstFile

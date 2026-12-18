@@ -50,9 +50,6 @@ github.com/moby/sys/user
 # github.com/moby/sys/userns v0.2.1
 ## explicit; go 1.21
 github.com/moby/sys/userns
-# github.com/mrunalp/fileutils v0.5.1
-## explicit; go 1.13
-github.com/mrunalp/fileutils
 # github.com/opencontainers/cgroups v0.1.2
 ## explicit; go 1.25.0
 github.com/opencontainers/cgroups
