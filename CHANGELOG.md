@@ -6,10 +6,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased 1.5.z]
 
+## [1.5.4] - 2026-12-17
+
+> It's just a question of time.
+
+### Security ###
+
+This release includes a fix for the following high-severity security issue:
+
+- [CVE-2026-151720][] is a flaw in the `tmpcopyup` mount option (used by
+  Podman and CRI-O), which copied the contents of the mountpoint following
+  symlinks. A container sharing a writable volume with the container being
+  started could make runc read or write host files.
+
+In addition, this release includes github.com/moby/sys/user v0.5.1, which
+fixes the following medium-severity security issue:
+
+- [CVE-2026-135844][] allowed unbounded reads when parsing user and group
+  files. In runc, a malicious image with a huge `/etc/passwd` could make
+  `runc init` consume excessive memory and CPU while looking up the user's
+  home directory (which is done when `HOME` is not set in the process
+  environment). (#5631, #5634)
+
+[CVE-2026-151720]: https://github.com/opencontainers/runc/security/advisories/GHSA-xvf6-j2xc-68w3
+[CVE-2026-135844]: https://github.com/moby/sys/security/advisories/GHSA-ffh6-8jcg-cjmw
+
 ### Fixed ###
 - `process.user.umask` is now honored for a container which does not have its
   own mount namespace. Previously it was silently ignored, and not even the
   default umask of 022 was set. (#5479, #5645)
+- When the container does not have its own cgroup namespace, runc no longer
+  mounts a new cgroup v2 filesystem instance for `/sys/fs/cgroup`, as doing so
+  could change host cgroupfs mount options such as `nsdelegate`. Instead, the
+  existing cgroup v2 hierarchy is bind mounted. (#5258, #5267, #5641)
 
 ### Changed ###
 - Updated static release binaries to [libseccomp 2.6.2][], which fixes a few
@@ -1945,7 +1974,8 @@ implementation (libcontainer) is *not* covered by this policy.
 [1.4.0-rc.1]: https://github.com/opencontainers/runc/compare/v1.3.0...v1.4.0-rc.1
 
 <!-- 1.5.z patch releases -->
-[Unreleased 1.5.z]: https://github.com/opencontainers/runc/compare/v1.5.3...release-1.5
+[Unreleased 1.5.z]: https://github.com/opencontainers/runc/compare/v1.5.4...release-1.5
+[1.5.4]: https://github.com/opencontainers/runc/compare/v1.5.3...v1.5.4
 [1.5.3]: https://github.com/opencontainers/runc/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/opencontainers/runc/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/opencontainers/runc/compare/v1.5.0...v1.5.1
