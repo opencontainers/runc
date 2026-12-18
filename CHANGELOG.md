@@ -6,6 +6,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased 1.4.z]
 
+## [1.4.5] - 2026-12-17
+
+> The grabbing hands grab all they can.
+
+### Security ###
+
+This release includes a fix for the following high-severity security issue:
+
+- [CVE-2026-151720][] is a flaw in the `tmpcopyup` mount option (used by
+  Podman and CRI-O), which copied the contents of the mountpoint following
+  symlinks. A container sharing a writable volume with the container being
+  started could make runc read or write host files.
+
+[CVE-2026-151720]: https://github.com/opencontainers/runc/security/advisories/GHSA-xvf6-j2xc-68w3
+
 ### Changed ###
 - The `tmpcopyup` mount option no longer follows paths in the directory being
   copied. As a result, the depth of the directory tree which can be copied is
@@ -1582,7 +1597,8 @@ implementation (libcontainer) is *not* covered by this policy.
 [1.3.0-rc.1]: https://github.com/opencontainers/runc/compare/v1.2.0...v1.3.0-rc.1
 
 <!-- 1.4.z patch releases -->
-[Unreleased 1.4.z]: https://github.com/opencontainers/runc/compare/v1.4.4...release-1.4
+[Unreleased 1.4.z]: https://github.com/opencontainers/runc/compare/v1.4.5...release-1.4
+[1.4.5]: https://github.com/opencontainers/runc/compare/v1.4.4...v1.4.5
 [1.4.4]: https://github.com/opencontainers/runc/compare/v1.4.3...v1.4.4
 [1.4.3]: https://github.com/opencontainers/runc/compare/v1.4.2...v1.4.3
 [1.4.2]: https://github.com/opencontainers/runc/compare/v1.4.1...v1.4.2
