@@ -6,6 +6,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased 1.4.z]
 
+### Changed ###
+- The `tmpcopyup` mount option no longer follows paths in the directory being
+  copied. As a result, the depth of the directory tree which can be copied is
+  now limited by the number of open files (two per level, so about 500 levels
+  with the limit of 1024), and a directory entry which is listed twice because
+  of a concurrent modification is now an error. In addition, FIFOs and sockets
+  are now copied (previously, they resulted in an error).
+
 ## [1.4.4] - 2026-11-12
 
 > Never again is what you swore the time before.
