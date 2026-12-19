@@ -26,32 +26,19 @@ function get_platform() {
 	echo "$PLATFORM"
 }
 
-# set_cross_vars sets a few environment variables used for cross-compiling,
-# based on the architecture specified in $1.
+# set_cross_vars sets a few environment variables used for cross-compiling
+# (against musl libc), based on the architecture specified in $1.
+#
+# It relies on Debian's gcc cross-compilers and musl-dev packages (for each
+# target architecture), and Linux kernel headers available to musl (see
+# Dockerfile).
 function set_cross_vars() {
 	GOARCH="$1" # default, may be overridden below
-	local cc_flags=""
 	unset GOARM
 
 	PLATFORM="$(get_platform)"
-	[[ "$PLATFORM" == *suse* ]] && is_suse=1
 
 	case "$1" in
-	386)
-		# Always use the 64-bit compiler to build the 386 binary, which works
-		# for the more common cross-build method for x86 (namely, the
-		# equivalent of dpkg --add-architecture).
-		local cpu_type
-		if [ -v is_suse ]; then
-			cpu_type=i586
-		else
-			cpu_type=i686
-		fi
-		HOST=x86_64-${PLATFORM}
-		# Pass these via CC rather than CFLAGS, so that autoconf
-		# still uses its default CFLAGS (-g -O2) when CFLAGS is unset.
-		cc_flags=" -m32 -march=$cpu_type"
-		;;
 	amd64)
 		HOST=x86_64-${PLATFORM}
 		;;
@@ -83,8 +70,9 @@ function set_cross_vars() {
 		;;
 	esac
 
-	CC="${HOST:+$HOST-}gcc${cc_flags}"
-	STRIP="${HOST:+$HOST-}strip"
+	# Use musl, e.g. x86_64-linux-gnu -> x86_64-linux-musl.
+	CC="${HOST}-gcc -specs=/usr/lib/${HOST/-gnu/-musl}/musl-gcc.specs"
+	STRIP="${HOST}-strip"
 
 	export HOST GOARM GOARCH CC STRIP
 }

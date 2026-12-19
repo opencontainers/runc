@@ -38,6 +38,10 @@ This release includes a fix for the following high-severity security issue:
   with the limit of 1024), and a directory entry which is listed twice because
   of a concurrent modification is now an error. In addition, FIFOs and sockets
   are now copied (previously, they resulted in an error).
+- The 386 release binary is no longer provided. (#5517)
+- The static release binaries are now linked against musl libc instead of
+  glibc, which makes them 6 to 13% smaller, depending on the architecture.
+  (#5517)
 
 [libseccomp 2.6.2]: https://github.com/seccomp/libseccomp/releases/tag/v2.6.2
 [libpathrs 0.2.7]: https://github.com/cyphar/libpathrs/releases/tag/v0.2.7

@@ -20,33 +20,36 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 # By default, rebuild the Rust standard library without backtrace support
 # (which makes libpathrs significantly smaller). To disable this, set
-# LIBPATHRS_LIBSTD_NO_BACKTRACE="". Note that cross-compiling then requires
-# a prebuilt libstd for each target (libstd-rust-dev:<arch>, not installed
-# by our Dockerfile).
+# LIBPATHRS_LIBSTD_NO_BACKTRACE="". Note that this is not possible when
+# cross-compiling (i.e. for release builds), as there is no prebuilt libstd
+# for musl targets in Debian, and build_unwind_stub relies on it.
 : "${LIBPATHRS_LIBSTD_NO_BACKTRACE=1}"
 
 PLATFORM="$(get_platform)"
 
+# Cross-compiled libraries are used for static (release) builds against musl
+# (see set_cross_vars in lib.sh). The exception is 386, which is not released,
+# and is only used by CI to check that runc builds on 32-bit.
 declare -A GOARCH_TO_RUST_TARGET=(
 	["386"]=i686-unknown-linux-gnu
-	["amd64"]=x86_64-unknown-linux-gnu
-	["arm64"]=aarch64-unknown-linux-gnu
-	["armel"]=armv5te-unknown-linux-gnueabi
-	["armhf"]=armv7-unknown-linux-gnueabihf
-	["ppc64le"]=powerpc64le-unknown-linux-gnu
-	["s390x"]=s390x-unknown-linux-gnu
-	["riscv64"]=riscv64gc-unknown-linux-gnu
+	["amd64"]=x86_64-unknown-linux-musl
+	["arm64"]=aarch64-unknown-linux-musl
+	["armel"]=armv5te-unknown-linux-musleabi
+	["armhf"]=armv7-unknown-linux-musleabihf
+	["ppc64le"]=powerpc64le-unknown-linux-musl
+	["riscv64"]=riscv64gc-unknown-linux-musl
+	["s390x"]=s390x-unknown-linux-musl
 )
 
 declare -A RUST_TARGET_TO_CC=(
 	["i686-unknown-linux-gnu"]="i686-${PLATFORM}-gcc"
-	["x86_64-unknown-linux-gnu"]="x86_64-${PLATFORM}-gcc"
-	["aarch64-unknown-linux-gnu"]="aarch64-${PLATFORM}-gcc"
-	["armv5te-unknown-linux-gnueabi"]="arm-${PLATFORM}eabi-gcc"
-	["armv7-unknown-linux-gnueabihf"]="arm-${PLATFORM}eabihf-gcc"
-	["powerpc64le-unknown-linux-gnu"]="powerpc64le-${PLATFORM}-gcc"
-	["s390x-unknown-linux-gnu"]="s390x-${PLATFORM}-gcc"
-	["riscv64gc-unknown-linux-gnu"]="riscv64-${PLATFORM}-gcc"
+	["x86_64-unknown-linux-musl"]="x86_64-${PLATFORM}-gcc"
+	["aarch64-unknown-linux-musl"]="aarch64-${PLATFORM}-gcc"
+	["armv5te-unknown-linux-musleabi"]="arm-${PLATFORM}eabi-gcc"
+	["armv7-unknown-linux-musleabihf"]="arm-${PLATFORM}eabihf-gcc"
+	["powerpc64le-unknown-linux-musl"]="powerpc64le-${PLATFORM}-gcc"
+	["riscv64gc-unknown-linux-musl"]="riscv64-${PLATFORM}-gcc"
+	["s390x-unknown-linux-musl"]="s390x-${PLATFORM}-gcc"
 )
 
 # sha256 checksums for libpathrs release tarballs.
@@ -66,6 +69,43 @@ function generate_cargo_config() {
 			linker = "$target_gcc"
 		EOF
 	done
+}
+
+# build_unwind_stub builds a static library with stubs for the unwinder
+# functions which libpathrs.a (or, rather, the Rust standard library in it)
+# refers to.
+#
+# A static binary needs an unwinder to link against, and the one that comes
+# with the gcc cross-compilers (libgcc_eh) can't be used with musl, as it is
+# built for glibc (and needs _dl_find_object). A real one is not needed,
+# though: libpathrs is built with panic=abort, and the standard library
+# without backtrace support, so nothing ever starts unwinding, and the only
+# references left are those from the personality routine, which can only be
+# called by an unwinder. Should something else be needed, linking will fail.
+#
+# This is not needed for 32-bit ARM targets, where the unwinder from libgcc
+# works with musl.
+#
+# Parameters:
+#  $1 -- C compiler.
+#  $2 -- output file.
+function build_unwind_stub() {
+	local cc="$1" out="$2"
+	local obj
+	obj="$(mktemp --suffix=.o)"
+	"$cc" -O2 -c -x c - -o "$obj" <<-EOF
+		#define STUB(f) void f(void) { __builtin_trap(); }
+		STUB(_Unwind_GetDataRelBase)
+		STUB(_Unwind_GetIPInfo)
+		STUB(_Unwind_GetLanguageSpecificData)
+		STUB(_Unwind_GetRegionStart)
+		STUB(_Unwind_GetTextRelBase)
+		STUB(_Unwind_SetGR)
+		STUB(_Unwind_SetIP)
+	EOF
+	rm -f "$out"
+	ar rcs "$out" "$obj"
+	rm -f "$obj"
 }
 
 # Due to libpathrs being MPLv2/LGPLv3 we must include its sources, so
@@ -151,12 +191,28 @@ function build_libpathrs() {
 
 	for go_arch in "${go_arches[@]}"; do
 		local rust_target="${GOARCH_TO_RUST_TARGET[$go_arch]}"
+		local cargo_flags=("${extra_cargo_flags[@]}" "--target=$rust_target")
+		local make_target=release install_flags=()
+		if [[ "$rust_target" == *-musl* ]]; then
+			# Only a static library is needed for static (release) builds.
+			# Building a shared library would also require libgcc_s for musl.
+			# Since this is not "make release", add --release explicitly.
+			make_target=target/release/libpathrs.a
+			cargo_flags+=("--release")
+			install_flags=(--disable-shared)
+		fi
 		make \
-			EXTRA_CARGO_FLAGS="${extra_cargo_flags[*]} --target=$rust_target" \
-			release
+			EXTRA_CARGO_FLAGS="${cargo_flags[*]}" \
+			"$make_target"
 		./install.sh \
 			--rust-target="$rust_target" \
-			--prefix="$dest/$go_arch"
+			--prefix="$dest/$go_arch" \
+			"${install_flags[@]}"
+		if [[ "$rust_target" == *-musl ]]; then
+			# Not needed for *-musleabi* targets, see build_unwind_stub.
+			build_unwind_stub "${RUST_TARGET_TO_CC[$rust_target]}" "$dest/$go_arch/lib/libunwind.a"
+			sed -i 's/^Libs: .*/& -lunwind/' "$dest/$go_arch/lib/pkgconfig/pathrs.pc"
+		fi
 		cargo clean
 	done
 
