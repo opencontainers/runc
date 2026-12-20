@@ -844,6 +844,37 @@ func TestSysctl(t *testing.T) {
 	}
 }
 
+// Check that a sysctl is not undone by a side effect of writing another one
+// (a write to net.ipv6.conf.all.* modifies the same setting of every device).
+func TestSysctlOrder(t *testing.T) {
+	if testing.Short() {
+		return
+	}
+	if _, err := os.Stat("/proc/sys/net/ipv6/conf/all"); err != nil {
+		t.Skip("requires IPv6")
+	}
+
+	config := newTemplateConfig(t, nil)
+	config.Sysctl = map[string]string{
+		"net.ipv6.conf.all.disable_ipv6": "0",
+		"net.ipv6.conf.all.forwarding":   "0",
+		"net.ipv6.conf.lo.disable_ipv6":  "1",
+		"net.ipv6.conf.lo.forwarding":    "1",
+	}
+	const (
+		cmd = "cd /proc/sys/net/ipv6/conf/lo && cat disable_ipv6 forwarding"
+		exp = "1\n1\n"
+	)
+
+	// The order used to be random, so try a few times.
+	for range 8 {
+		buffers := runContainerOk(t, config, "sh", "-c", cmd)
+		if out := buffers.Stdout.String(); out != exp {
+			t.Fatalf("expected %q, got %q", exp, out)
+		}
+	}
+}
+
 func TestMountCgroupRO(t *testing.T) {
 	if testing.Short() {
 		return

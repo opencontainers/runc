@@ -3,6 +3,7 @@ package libcontainer
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/opencontainers/runc/libcontainer/configs"
 	"github.com/sirupsen/logrus"
@@ -53,6 +54,18 @@ func (l *loopback) attach(n *configs.Network) (err error) {
 
 func (l *loopback) detach(n *configs.Network) (err error) {
 	return nil
+}
+
+// netSysctls returns those of the given sysctls which are net.* ones.
+func netSysctls(sysctls map[string]string) map[string]string {
+	netSysctls := make(map[string]string)
+	for key, value := range sysctls {
+		// Same as in WriteSysctls, '/' is accepted in place of '.'.
+		if strings.HasPrefix(strings.ReplaceAll(key, "/", "."), "net.") {
+			netSysctls[key] = value
+		}
+	}
+	return netSysctls
 }
 
 // devChangeNetNamespace allows to move a device given by name to a network namespace given by nsPath

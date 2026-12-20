@@ -76,3 +76,24 @@ function teardown() {
 	run ! runc run ct1
 	assert_output --regexp "cat: can't open.*/nosuchfile"
 }
+
+@test "runc run [net sysctls are set before prestart and createRuntime hooks]" {
+	requires root
+	[ -d /proc/sys/net/ipv6 ] || skip "test requires IPv6"
+
+	# A new network device gets its IPv6 settings from "default", so those of
+	# the device added by the hook tell what "default" was at that time. The
+	# sysctl of the device itself can only be set after the hook.
+	# shellcheck disable=SC2016
+	add_device='nsenter -n -t "$(jq .pid)" ip link add hook0 type dummy'
+	update_config '	  .linux.sysctl |= {"net.ipv6.conf.default.accept_ra": "0", "net.ipv4.conf.hook0.rp_filter": "2"}
+			| .process.args = ["grep", "-H", ".", "/proc/sys/net/ipv6/conf/hook0/accept_ra", "/proc/sys/net/ipv4/conf/hook0/rp_filter"]'
+
+	for hook in prestart createRuntime; do
+		echo "testing hook $hook"
+		update_config --arg add_device "$add_device" '.hooks |= {"'$hook'": [{"path": "/bin/sh", "args": ["/bin/sh", "-c", $add_device]}]}'
+		run -0 runc run "test_hook-$hook"
+		assert_output --partial "/proc/sys/net/ipv6/conf/hook0/accept_ra:0"
+		assert_output --partial "/proc/sys/net/ipv4/conf/hook0/rp_filter:2"
+	done
+}
