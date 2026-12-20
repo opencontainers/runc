@@ -119,8 +119,8 @@ func (s *notifySocket) run(pid1 int) error {
 
 	fileChan := make(chan []byte)
 	go func() {
+		buf := make([]byte, 4096)
 		for {
-			buf := make([]byte, 4096)
 			r, err := s.socket.Read(buf)
 			if err != nil {
 				return
@@ -128,13 +128,10 @@ func (s *notifySocket) run(pid1 int) error {
 			got := buf[0:r]
 			// systemd-ready sends a single datagram with the state string as payload,
 			// so we don't need to worry about partial messages.
-			for line := range bytes.SplitSeq(got, []byte{'\n'}) {
-				if bytes.HasPrefix(got, []byte("READY=")) {
-					fileChan <- line
-					return
-				}
+			if line := readyLine(got); line != nil {
+				fileChan <- line
+				return
 			}
-
 		}
 	}()
 
@@ -149,6 +146,24 @@ func (s *notifySocket) run(pid1 int) error {
 			return notifyHost(client, b, pid1)
 		}
 	}
+}
+
+// readyLine returns the first line of an sd_notify message that starts with
+// READY=, or nil if there is none.
+//
+// The messages come from the container, but the time spent on them here is
+// not charged to its cgroup, so the message is searched in a single pass
+// rather than split into lines.
+func readyLine(msg []byte) []byte {
+	if !bytes.HasPrefix(msg, []byte("READY=")) {
+		i := bytes.Index(msg, []byte("\nREADY="))
+		if i < 0 {
+			return nil
+		}
+		msg = msg[i+1:]
+	}
+	line, _, _ := bytes.Cut(msg, []byte{'\n'})
+	return line
 }
 
 // forward reads systemd notifications from the container and forwards them

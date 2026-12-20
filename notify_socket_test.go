@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,6 +42,72 @@ func TestNotifyHost(t *testing.T) {
 	expectRead(t, server, "READY=42\n")
 	expectRead(t, server, "MAINPID=1337\n")
 	expectBarrier(t, server, notifyHostChan)
+}
+
+// TestReadyLine tests how the READY state is found in a container's notification.
+func TestReadyLine(t *testing.T) {
+	for _, tc := range []struct {
+		msg, expected string
+	}{
+		{"READY=1", "READY=1"},
+		{"READY=1\nSTATUS=started\n", "READY=1"},
+		{"STATUS=started\nREADY=1\nMAINPID=1\n", "READY=1"},
+		{"STATUS=started\nREADY=", "READY="},
+		{"READY=1\nREADY=2\n", "READY=1"},
+		// Not READY.
+		{"", ""},
+		{"STATUS=starting\n", ""},
+		{"STATUS=READY=1\nNOTREADY=1\n", ""},
+		{strings.Repeat("\n", 4096), ""},
+	} {
+		if line := readyLine([]byte(tc.msg)); string(line) != tc.expected {
+			t.Errorf("readyLine(%q): expected %q, got %q", tc.msg, tc.expected, line)
+		}
+	}
+}
+
+// TestNotifySocketRun tests which of the container's datagrams are relayed to the host.
+func TestNotifySocketRun(t *testing.T) {
+	dir := t.TempDir()
+	hostAddr := net.UnixAddr{Name: dir + "/host.sock", Net: "unixgram"}
+	host, err := net.ListenUnixgram("unixgram", &hostAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+
+	s := &notifySocket{host: hostAddr.Name, socketPath: dir + "/notify.sock"}
+	if err := s.bindSocket(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	container, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: s.socketPath, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer container.Close()
+
+	runChan := make(chan error)
+	go func() {
+		runChan <- s.run(os.Getpid())
+	}()
+
+	for _, msg := range []string{
+		// Not READY, must be ignored.
+		strings.Repeat("\n", 4096),
+		"STATUS=starting\n",
+		// Only the READY line must be relayed.
+		"STATUS=started\nREADY=1\nMAINPID=1\n",
+	} {
+		if _, err := container.Write([]byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	expectRead(t, host, "READY=1\n")
+	expectRead(t, host, "MAINPID="+strconv.Itoa(os.Getpid())+"\n")
+	expectBarrier(t, host, runChan)
 }
 
 func expectRead(t *testing.T, r io.Reader, expected string) {
