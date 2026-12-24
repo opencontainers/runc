@@ -51,7 +51,7 @@ function setup() {
 	done
 }
 
-@test "runc foo -h" {
-	run ! runc foo -h
+@test "runc foo" {
+	run ! runc foo
 	assert_output --partial "No help topic for 'foo'"
 }
