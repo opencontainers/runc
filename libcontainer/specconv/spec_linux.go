@@ -399,6 +399,9 @@ func CreateLibcontainerConfig(opts *CreateOpts) (*configs.Config, error) {
 	}
 	labels := []string{}
 	for k, v := range spec.Annotations {
+		if k == "" {
+			return nil, errors.New("annotation key must not be empty")
+		}
 		labels = append(labels, k+"="+v)
 	}
 	config := &configs.Config{

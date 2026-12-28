@@ -3,6 +3,7 @@ package specconv
 import (
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1064,6 +1065,66 @@ func TestParseMountOptions(t *testing.T) {
 			}
 			if m.Data != tc.data {
 				t.Errorf("expected data %q, got %q", tc.data, m.Data)
+			}
+		})
+	}
+}
+
+func TestCreateLibcontainerConfigAnnotations(t *testing.T) {
+	testCases := []struct {
+		name        string
+		annotations map[string]string
+		wantLabels  []string
+		wantErr     string
+	}{
+		{
+			name:        "empty key",
+			annotations: map[string]string{"": "value"},
+			wantErr:     "annotation key must not be empty",
+		},
+		{
+			name: "empty key with valid key",
+			annotations: map[string]string{
+				"com.example.foo": "bar",
+				"":                "value",
+			},
+			wantErr: "annotation key must not be empty",
+		},
+		{
+			name:        "valid key with empty value",
+			annotations: map[string]string{"com.example.empty": ""},
+			wantLabels:  []string{"com.example.empty="},
+		},
+		{
+			name:        "valid key and value",
+			annotations: map[string]string{"com.example.key": "value"},
+			wantLabels:  []string{"com.example.key=value"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := Example()
+			spec.Root.Path = t.TempDir()
+			spec.Annotations = tc.annotations
+
+			config, err := CreateLibcontainerConfig(&CreateOpts{
+				CgroupName: "ContainerID",
+				Spec:       spec,
+			})
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got error %v, want error containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("CreateLibcontainerConfig unexpected error: %v", err)
+			}
+			for _, label := range tc.wantLabels {
+				if !slices.Contains(config.Labels, label) {
+					t.Errorf("expected label %q in config.Labels %v", label, config.Labels)
+				}
 			}
 		})
 	}
