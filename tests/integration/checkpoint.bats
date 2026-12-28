@@ -255,10 +255,15 @@ function simple_cr() {
 
 	# CRIU opens some images after entering the container's user namespace,
 	# so the images directory must be accessible to the container's root.
+	# Note that the root task may open some images (e.g. timens-0.img)
+	# before or after its uid/gid mappings are written, so the directory
+	# must be accessible both to the host root (before) and to the
+	# container's root (after). Keep the host root as the owner, and
+	# grant access via the group the container's root gid is mapped to.
 	# TODO: remove once https://github.com/checkpoint-restore/criu/pull/3272
 	# is in a released CRIU version (and the version check is updated).
-	mkdir -m 700 checkpoint
-	chown 100000:200000 checkpoint
+	mkdir -m 750 checkpoint
+	chgrp 200000 checkpoint
 
 	simple_cr
 }
