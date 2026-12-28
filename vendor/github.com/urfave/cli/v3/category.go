@@ -1,6 +1,6 @@
 package cli
 
-import "sort"
+import "slices"
 
 // CommandCategories interface allows for category manipulation
 type CommandCategories interface {
@@ -12,21 +12,22 @@ type CommandCategories interface {
 
 type commandCategories []*commandCategory
 
-func newCommandCategories() CommandCategories {
-	ret := commandCategories([]*commandCategory{})
-	return &ret
-}
+func newCommandCategories(cmd *Command) CommandCategories {
+	tracef("setting command categories (cmd=%[1]q)", cmd.Name)
+	categories := &commandCategories{}
+	for _, subCmd := range cmd.Commands {
+		// Like VisibleCommands, a subcommand's help leaves out the help command.
+		if cmd.parent != nil && subCmd.Name == helpName {
+			continue
+		}
+		categories.AddCommand(subCmd.Category, subCmd)
+	}
 
-func (c *commandCategories) Less(i, j int) bool {
-	return lexicographicLess((*c)[i].Name(), (*c)[j].Name())
-}
-
-func (c *commandCategories) Len() int {
-	return len(*c)
-}
-
-func (c *commandCategories) Swap(i, j int) {
-	(*c)[i], (*c)[j] = (*c)[j], (*c)[i]
+	tracef("sorting command categories (cmd=%[1]q)", cmd.Name)
+	slices.SortFunc(*categories, func(a, b *commandCategory) int {
+		return lexicographicCompare(a.name, b.name)
+	})
+	return categories
 }
 
 func (c *commandCategories) AddCommand(category string, command *Command) {
@@ -118,14 +119,11 @@ func newFlagCategoriesFromFlags(fs []Flag) FlagCategories {
 
 	if categorized {
 		for _, fl := range fs {
-			if cf, ok := fl.(CategorizableFlag); ok {
-				visible := false
-				if vf, ok := fl.(VisibleFlag); ok {
-					visible = vf.IsVisible()
-				}
-				if cf.GetCategory() == "" && visible {
-					fc.AddFlag("", fl)
-				}
+			if cf, ok := fl.(CategorizableFlag); ok && cf.GetCategory() != "" {
+				continue
+			}
+			if vf, ok := fl.(VisibleFlag); ok && vf.IsVisible() {
+				fc.AddFlag("", fl)
 			}
 		}
 	}
@@ -147,7 +145,7 @@ func (f *defaultFlagCategories) VisibleCategories() []VisibleFlagCategory {
 		catNames = append(catNames, name)
 	}
 
-	sort.Strings(catNames)
+	slices.Sort(catNames)
 
 	ret := make([]VisibleFlagCategory, len(catNames))
 	for i, name := range catNames {
@@ -184,7 +182,7 @@ func (fc *defaultVisibleFlagCategory) Flags() []Flag {
 		}
 	}
 
-	sort.Strings(vfNames)
+	slices.Sort(vfNames)
 
 	ret := make([]Flag, len(vfNames))
 	for i, flName := range vfNames {

@@ -1,7 +1,8 @@
 package cli
 
 import (
-	"math"
+	"fmt"
+	"strings"
 )
 
 const suggestDidYouMeanTemplate = "Did you mean %q?"
@@ -21,7 +22,7 @@ type SuggestCommandFunc func(commands []*Command, provided string) string
 // completely different strings.
 //
 // Adapted from https://github.com/xrash/smetrics/blob/5f08fbb34913bc8ab95bb4f2a89a0637ca922666/jaro.go.
-func jaroDistance(a, b string) float64 {
+func jaroDistance(a, b []rune) float64 {
 	if len(a) == 0 && len(b) == 0 {
 		return 1
 	}
@@ -33,12 +34,12 @@ func jaroDistance(a, b string) float64 {
 	lenB := float64(len(b))
 	hashA := make([]bool, len(a))
 	hashB := make([]bool, len(b))
-	maxDistance := int(math.Max(0, math.Floor(math.Max(lenA, lenB)/2.0)-1))
+	maxDistance := max(0, max(len(a), len(b))/2-1)
 
 	var matches float64
-	for i := 0; i < len(a); i++ {
-		start := int(math.Max(0, float64(i-maxDistance)))
-		end := int(math.Min(lenB-1, float64(i+maxDistance)))
+	for i := range len(a) {
+		start := max(0, i-maxDistance)
+		end := min(len(b)-1, i+maxDistance)
 
 		for j := start; j <= end; j++ {
 			if hashB[j] {
@@ -58,7 +59,7 @@ func jaroDistance(a, b string) float64 {
 
 	var transpositions float64
 	var j int
-	for i := 0; i < len(a); i++ {
+	for i := range len(a) {
 		if !hashA[i] {
 			continue
 		}
@@ -79,7 +80,8 @@ func jaroDistance(a, b string) float64 {
 // defined maximum length.
 //
 // Adapted from https://github.com/xrash/smetrics/blob/5f08fbb34913bc8ab95bb4f2a89a0637ca922666/jaro-winkler.go.
-func jaroWinkler(a, b string) float64 {
+func jaroWinkler(left, right string) float64 {
+	a, b := []rune(left), []rune(right)
 	const (
 		boostThreshold = 0.7
 		prefixSize     = 4
@@ -89,7 +91,7 @@ func jaroWinkler(a, b string) float64 {
 		return jaroDist
 	}
 
-	prefix := int(math.Min(float64(len(a)), math.Min(float64(prefixSize), float64(len(b)))))
+	prefix := min(len(a), prefixSize, len(b))
 
 	var prefixMatch float64
 	for i := range prefix {
@@ -106,18 +108,29 @@ func suggestFlag(flags []Flag, provided string, hideHelp bool) string {
 	distance := 0.0
 	suggestion := ""
 
-	for _, flag := range flags {
-		flagNames := flag.Names()
-		if !hideHelp && HelpFlag != nil {
-			flagNames = append(flagNames, HelpFlag.Names()...)
+	consider := func(flag Flag) {
+		if vf, ok := flag.(VisibleFlag); ok && !vf.IsVisible() {
+			return
 		}
-		for _, name := range flagNames {
+		for _, name := range flag.Names() {
 			newDistance := jaroWinkler(name, provided)
 			if newDistance > distance {
 				distance = newDistance
 				suggestion = name
 			}
 		}
+	}
+
+	// Score help after the first flag to preserve the order used to break ties.
+	if len(flags) > 0 {
+		consider(flags[0])
+		flags = flags[1:]
+	}
+	if !hideHelp && HelpFlag != nil {
+		consider(HelpFlag)
+	}
+	for _, flag := range flags {
+		consider(flag)
 	}
 
 	if len(suggestion) == 0 {
@@ -131,11 +144,12 @@ func suggestFlag(flags []Flag, provided string, hideHelp bool) string {
 }
 
 // suggestCommand takes a list of commands and a provided string to suggest a
-// command name
+// command name. The help command is one of the commands unless it is hidden,
+// and then it must not be suggested, as it does not exist.
 func suggestCommand(commands []*Command, provided string) (suggestion string) {
 	distance := 0.0
 	for _, command := range commands {
-		for _, name := range append(command.Names(), helpName, helpAlias) {
+		for _, name := range command.Names() {
 			newDistance := jaroWinkler(name, provided)
 			if newDistance > distance {
 				distance = newDistance
@@ -145,4 +159,43 @@ func suggestCommand(commands []*Command, provided string) (suggestion string) {
 	}
 
 	return suggestion
+}
+
+// matchCommandPrefix returns the command that PrefixMatchCommands runs for
+// prefix, which is not itself the name or alias of a command. It returns nil if
+// no name or alias starts with prefix, and an error if those of several
+// commands do. Hidden commands count only if no visible command matches, and
+// the error does not name them.
+func matchCommandPrefix(commands []*Command, prefix string) (*Command, error) {
+	if prefix == "" {
+		return nil, nil
+	}
+	for _, hidden := range []bool{false, true} {
+		var match *Command
+		var names []string
+		for _, command := range commands {
+			if command.Hidden != hidden {
+				continue
+			}
+			for _, name := range command.Names() {
+				if strings.HasPrefix(name, prefix) {
+					match = command
+					names = append(names, name)
+					break
+				}
+			}
+		}
+		if len(names) == 1 {
+			return match, nil
+		}
+		if len(names) > 1 {
+			msg := fmt.Sprintf("Command %q is ambiguous", prefix)
+			if !hidden {
+				msg += ": it matches " + strings.Join(names, ", ")
+			}
+			// the exit code for an unknown command is 3 too
+			return nil, Exit(msg, 3)
+		}
+	}
+	return nil, nil
 }

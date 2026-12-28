@@ -4,13 +4,11 @@ package cli
 
 import (
 	"io"
+	"maps"
 	"strings"
 	"text/tabwriter"
 	"text/template"
 )
-
-// templatesSupported is true unless built with the urfave_cli_no_template tag.
-const templatesSupported = true
 
 // RootCommandHelpTemplate is the text template for the Default help topic.
 // cli.go uses text/template to render templates. You can
@@ -19,7 +17,7 @@ var RootCommandHelpTemplate = `NAME:
    {{template "helpNameTemplate" .}}
 
 USAGE:
-   {{if .UsageText}}{{wrap .UsageText 3}}{{else}}{{.FullName}} {{if .VisibleFlags}}[global options]{{end}}{{if .VisibleCommands}} [command [command options]]{{end}}{{if .ArgsUsage}} {{.ArgsUsage}}{{else}}{{if .Arguments}} [arguments...]{{end}}{{end}}{{end}}{{if .Version}}{{if not .HideVersion}}
+   {{if .UsageText}}{{wrap .UsageText 3}}{{else}}{{.FullName}}{{if .VisibleFlags}} [global options]{{end}}{{if .VisibleCommands}} [command [command options]]{{end}}{{if .ArgsUsage}} {{.ArgsUsage}}{{else}}{{if .Arguments}} [arguments...]{{end}}{{end}}{{end}}{{if .Version}}{{if not .HideVersion}}
 
 VERSION:
    {{.Version}}{{end}}{{end}}{{if .Description}}
@@ -77,7 +75,7 @@ CATEGORY:
 DESCRIPTION:
    {{template "descriptionTemplate" .}}{{end}}{{if .VisibleCommands}}
 
-COMMANDS:{{template "visibleCommandTemplate" .}}{{end}}{{if .VisibleFlagCategories}}
+COMMANDS:{{template "visibleCommandCategoryTemplate" .}}{{end}}{{if .VisibleFlagCategories}}
 
 OPTIONS:{{template "visibleFlagCategoryTemplate" .}}{{else if .VisibleFlags}}
 
@@ -115,21 +113,20 @@ func DefaultPrintHelpCustom(out io.Writer, templ string, data any, customFuncs m
 		"nindent":        nindent,
 		"trim":           strings.TrimSpace,
 		"wrap":           func(input string, offset int) string { return wrap(input, offset, maxLineLength) },
+		"hangingIndent":  hangingIndent,
 		"offset":         offset,
 		"offsetCommands": offsetCommands,
 	}
 
+	maps.Copy(funcMap, customFuncs)
+
 	if wa, ok := customFuncs["wrapAt"]; ok {
 		if wrapAtFunc, ok := wa.(func() int); ok {
 			wrapAt := wrapAtFunc()
-			customFuncs["wrap"] = func(input string, offset int) string {
+			funcMap["wrap"] = func(input string, offset int) string {
 				return wrap(input, offset, wrapAt)
 			}
 		}
-	}
-
-	for key, value := range customFuncs {
-		funcMap[key] = value
 	}
 
 	w := tabwriter.NewWriter(out, 1, 8, 2, ' ', 0)
