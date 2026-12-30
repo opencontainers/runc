@@ -12,6 +12,7 @@ import (
 
 	libseccomp "github.com/seccomp/libseccomp-golang"
 	"golang.org/x/net/bpf"
+	"golang.org/x/sys/unix"
 )
 
 type seccompData struct {
@@ -339,4 +340,53 @@ func TestDisassembleHugeFilterDoesNotHang(t *testing.T) {
 	}
 
 	// if we exit, we did not hang
+}
+
+func TestEnosysStub_DefaultErrnoRet(t *testing.T) {
+	enosys := uint(unix.ENOSYS)
+	eperm := uint(unix.EPERM)
+
+	for _, tc := range []struct {
+		name          string
+		defaultAction configs.Action
+		errnoRet      *uint
+		wantStub      bool
+	}{
+		{
+			name:          "errno_enosys_skips_stub",
+			defaultAction: configs.Errno,
+			errnoRet:      &enosys,
+			wantStub:      false,
+		},
+		{
+			name:          "errno_eperm_keeps_stub",
+			defaultAction: configs.Errno,
+			errnoRet:      &eperm,
+			wantStub:      true,
+		},
+		{
+			name:          "errno_nil_keeps_stub",
+			defaultAction: configs.Errno,
+			errnoRet:      nil,
+			wantStub:      true,
+		},
+		{
+			name:          "kill_process_with_enosys_errnoRet_keeps_stub",
+			defaultAction: configs.KillProcess,
+			errnoRet:      &enosys,
+			wantStub:      true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fakeConfig(tc.defaultAction, []string{"read", "write"}, []string{"amd64"})
+			cfg.DefaultErrnoRet = tc.errnoRet
+			patch, err := generatePatch(cfg)
+			if err != nil {
+				t.Fatalf("generatePatch: %v", err)
+			}
+			if gotStub := len(patch) > 0; gotStub != tc.wantStub {
+				t.Fatalf("len(patch)=%d (hasStub=%v), want hasStub=%v", len(patch), gotStub, tc.wantStub)
+			}
+		})
+	}
 }

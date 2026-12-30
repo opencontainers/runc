@@ -602,9 +602,9 @@ func assemble(program []bpf.Instruction) ([]unix.SockFilter, error) {
 }
 
 func generatePatch(config *configs.Seccomp) ([]bpf.Instruction, error) {
-	// Patch the generated cBPF only when there is not a defaultErrnoRet set
-	// and it is different from ENOSYS
-	if config.DefaultErrnoRet != nil && *config.DefaultErrnoRet == uint(retErrnoEnosys) {
+	// Skip patching if the default action already returns ENOSYS.
+	if config.DefaultAction == configs.Errno && config.DefaultErrnoRet != nil && *config.DefaultErrnoRet == uint(unix.ENOSYS) {
+		logrus.Debugf("seccomp: skipping -ENOSYS stub filter generation")
 		return nil, nil
 	}
 	// We only add the stub if the default action is not permissive.
