@@ -679,6 +679,29 @@ func setupPersonality(config *configs.Config) error {
 	return linux.SetLinuxPersonality(config.Personality.Domain)
 }
 
+// cgroupRemoved checks whether the cgroup directory is missing after a
+// failed operation.
+func cgroupRemoved(m cgroups.Manager, err error) bool {
+	// kernfs can return ENODEV if the cgroup was removed with a file open.
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.ENODEV) {
+		return false
+	}
+	// Check the directory GetAllPids walks before declaring the cgroup gone.
+	// On hybrid systems, processes can remain in the v1 devices cgroup
+	// even after the v2 cgroup disappears.
+	path := m.Path("devices")
+	if path == "" {
+		// Stat("") returns ENOENT even if the cgroup still exists.
+		return false
+	}
+	// Exists returns false even for stat errors such as EACCES.
+	_, err = os.Stat(path)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// writeCgroupFile is cgroups.WriteFile, replaceable by tests.
+var writeCgroupFile = cgroups.WriteFile
+
 // signalAllProcesses freezes then iterates over all the processes inside the
 // manager's cgroups sending the signal s to them.
 func signalAllProcesses(m cgroups.Manager, s unix.Signal) error {
@@ -688,8 +711,14 @@ func signalAllProcesses(m cgroups.Manager, s unix.Signal) error {
 	// Use cgroup.kill, if available.
 	if s == unix.SIGKILL {
 		if p := m.Path(""); p != "" { // Either cgroup v2 or hybrid.
-			err := cgroups.WriteFile(p, "cgroup.kill", "1")
-			if err == nil || !errors.Is(err, os.ErrNotExist) {
+			err := writeCgroupFile(p, "cgroup.kill", "1")
+			if err == nil {
+				return nil
+			}
+			if cgroupRemoved(m, err) {
+				return ErrCgroupNotExist
+			}
+			if !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 			// Fallback to old implementation.
@@ -703,6 +732,9 @@ func signalAllProcesses(m cgroups.Manager, s unix.Signal) error {
 	if err != nil {
 		if err := m.Freeze(cgroups.Thawed); err != nil {
 			logrus.Warn(err)
+		}
+		if cgroupRemoved(m, err) {
+			return ErrCgroupNotExist
 		}
 		return err
 	}
