@@ -464,6 +464,20 @@ func syncParentSeccomp(pipe *syncSocket, seccompFd int) error {
 	return readSync(pipe, procSeccompDone)
 }
 
+// keepOriginalGroupsAnnotation is a non-standard annotation, also supported by
+// crun, which makes the container keep the supplementary groups of the process
+// that started it, rather than replace them with additionalGids.
+const keepOriginalGroupsAnnotation = "run.oci.keep_original_groups"
+
+// keepOriginalGroups tells whether the container was configured to keep the
+// supplementary groups of the runc process, rather than to replace them with
+// the ones from the process spec. Like in crun, any value other than "0"
+// enables it.
+func keepOriginalGroups(config *configs.Config) bool {
+	v, ok := utils.SearchLabels(config.Labels, keepOriginalGroupsAnnotation)
+	return ok && v != "0"
+}
+
 // setupUser changes the groups, gid, and uid for the user inside the container.
 func setupUser(config *initConfig) error {
 	// Before we change to the container's user make sure that the processes
@@ -491,7 +505,11 @@ func setupUser(config *initConfig) error {
 	// set the group).
 	allowSupGroups := !config.Config.RootlessEUID && string(bytes.TrimSpace(setgroups)) != "deny"
 
-	if allowSupGroups {
+	switch {
+	case keepOriginalGroups(config.Config):
+		// The user asked to keep the supplementary groups that this process
+		// has inherited, so leave them (and additionalGids) alone.
+	case allowSupGroups:
 		if err := unix.Setgroups(config.AdditionalGroups); err != nil {
 			return &os.SyscallError{Syscall: "setgroups", Err: err}
 		}

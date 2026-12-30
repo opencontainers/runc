@@ -82,6 +82,7 @@ struct nlconfig_t {
 	char *namespaces;
 	size_t namespaces_len;
 	uint8_t is_setgroup;
+	uint8_t keep_groups;	/* boolean */
 
 	/* Rootless container settings. */
 	uint8_t is_rootless_euid;	/* boolean */
@@ -110,6 +111,7 @@ struct nlconfig_t {
 #define UIDMAPPATH_ATTR		27288
 #define GIDMAPPATH_ATTR		27289
 #define TIMENSOFFSET_ATTR	27290
+#define KEEP_GROUPS_ATTR	27291
 
 /*
  * Use the raw syscall for versions of glibc which don't include a function for
@@ -445,6 +447,9 @@ static void nl_parse(int fd, struct nlconfig_t *config)
 		case TIMENSOFFSET_ATTR:
 			config->timensoffset = current;
 			config->timensoffset_len = payload_len;
+			break;
+		case KEEP_GROUPS_ATTR:
+			config->keep_groups = readint8(current);	/* boolean */
 			break;
 		default:
 			bail("unknown netlink message type %d", nlattr->nla_type);
@@ -1205,7 +1210,11 @@ void nsexec(void)
 			if (setgid(0) < 0)
 				bail("setgid failed");
 
-			if (!config.is_rootless_euid && config.is_setgroup) {
+			/*
+			 * Do not clear the supplementary groups if we were asked
+			 * to keep the ones that we have inherited.
+			 */
+			if (!config.is_rootless_euid && config.is_setgroup && !config.keep_groups) {
 				if (setgroups(0, NULL) < 0)
 					bail("setgroups failed");
 			}

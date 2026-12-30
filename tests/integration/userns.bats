@@ -280,3 +280,16 @@ function teardown() {
 	run -0 runc run test_busybox
 	[ "${#lines[@]}" -eq $((2 * n)) ]
 }
+
+@test "userns with run.oci.keep_original_groups" {
+	requires root
+	command -v setpriv >/dev/null || skip "test requires setpriv"
+
+	update_config ' .annotations["run.oci.keep_original_groups"] = "1"
+		| .process.args = ["grep", "^Groups:", "/proc/self/status"] '
+
+	# Start runc with gid 500, which is not mapped in the userns, so it is
+	# shown as 65534.
+	run -0 setpriv --groups 500 runc run test_busybox
+	assert_output --regexp '^Groups:\s+65534\s*$'
+}
