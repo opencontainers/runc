@@ -600,13 +600,19 @@ func setupRoute(config *configs.Config) error {
 	return nil
 }
 
+// maybeClearRlimitNofileCache clears the RLIMIT_NOFILE cache in go runtime
+// if the container has RLIMIT_NOFILE set, so that the limit set by the parent
+// (see setupRlimits) is not reverted on exec.
 func maybeClearRlimitNofileCache(limits []configs.Rlimit) {
 	for _, rlimit := range limits {
 		if rlimit.Type == syscall.RLIMIT_NOFILE {
-			sys.ClearRlimitNofileCache(&syscall.Rlimit{
-				Cur: rlimit.Soft,
-				Max: rlimit.Hard,
-			})
+			// This keeps the current limit rather than sets the container's
+			// one, so the rest of runc init is not subjected to the latter. In
+			// particular, in a user namespace, sending a file descriptor
+			// over SCM_RIGHTS fails with ETOOMANYREFS if the number of fds
+			// in flight for the user (which can be shared with other
+			// containers using the same ID mapping) exceeds RLIMIT_NOFILE.
+			sys.ClearRlimitNofileCache()
 			return
 		}
 	}
