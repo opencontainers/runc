@@ -44,7 +44,7 @@ ifneq (,$(filter $(GOARCH),386 amd64 arm arm64 loong64 ppc64le riscv64 s390x))
 	endif
 endif
 GO_BUILD := $(GO) build $(TRIMPATH) $(GO_BUILDMODE) \
-	$(EXTRA_FLAGS) -tags "$(BUILDTAGS) urfave_cli_no_template godbus_no_tcp" \
+	$(EXTRA_FLAGS) -tags "$(BUILDTAGS) urfave_cli_no_template urfave_cli_no_completion godbus_no_tcp" \
 	-ldflags "$(LDFLAGS_COMMON) $(EXTRA_LDFLAGS)"
 
 GO_BUILDMODE_STATIC :=
@@ -60,7 +60,7 @@ ifneq (,$(filter $(GOARCH),arm64 amd64))
 endif
 # Enable static PIE binaries on supported platforms.
 GO_BUILD_STATIC := $(GO) build $(TRIMPATH) $(GO_BUILDMODE_STATIC) \
-	$(EXTRA_FLAGS) -tags "$(BUILDTAGS) urfave_cli_no_template godbus_no_tcp netgo osusergo" \
+	$(EXTRA_FLAGS) -tags "$(BUILDTAGS) urfave_cli_no_template urfave_cli_no_completion godbus_no_tcp netgo osusergo" \
 	-ldflags "$(LDFLAGS_COMMON) $(LDFLAGS_STATIC) $(EXTRA_LDFLAGS)"
 
 # Some targets need cgo, which is disabled by default when cross compiling.
@@ -269,7 +269,7 @@ FORBIDDEN_PKGS := crypto|golang[.]org/x/crypto|regexp
 verify-forbidden-pkgs:
 	@set -o pipefail; \
 	re='^(vendor/)?($(FORBIDDEN_PKGS))(/|$$)'; \
-	$(GO) list -tags "$(BUILDTAGS) urfave_cli_no_template godbus_no_tcp" -deps \
+	$(GO) list -tags "$(BUILDTAGS) urfave_cli_no_template urfave_cli_no_completion godbus_no_tcp" -deps \
 		-f '{{$$p := .ImportPath}}{{range .Imports}}{{$$p}} {{.}}{{"\n"}}{{end}}' . \
 		| awk -v re="$$re" '$$1 !~ re && $$2 ~ re { print "  " $$1 " imports " $$2; n++ } \
 			END { if (n) { print "error: runc depends on forbidden packages (see above)"; exit 1 } }' \

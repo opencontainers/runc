@@ -1,8 +1,10 @@
+//go:build !urfave_cli_no_template
+
 package cli
 
 var (
 	helpNameTemplate    = `{{$v := offset .FullName 6}}{{wrap .FullName 3}}{{if .Usage}} - {{wrap .Usage $v}}{{end}}`
-	argsTemplate        = `{{if .Arguments}}{{range .Arguments}}{{.Usage}} {{end}}{{end}}`
+	argsTemplate        = `{{range $i, $a := .Arguments}}{{if $i}} {{end}}{{$a.Usage}}{{end}}`
 	usageTemplate       = `{{if .UsageText}}{{wrap .UsageText 3}}{{else}}{{.FullName}}{{if .VisibleFlags}} [options]{{end}}{{if .VisibleCommands}} [command [command options]]{{end}}{{if .ArgsUsage}} {{.ArgsUsage}}{{else}}{{if .Arguments}} {{template "argsTemplate" .}}{{end}}{{end}}{{end}}`
 	descriptionTemplate = `{{wrap .Description 3}}`
 	authorsTemplate     = `{{with $length := len .Authors}}{{if ne 1 $length}}S{{end}}{{end}}:
@@ -15,15 +17,15 @@ var visibleCommandTemplate = `{{ $cv := offsetCommands .VisibleCommands 5}}{{ran
 
 var visibleCommandCategoryTemplate = `{{range .VisibleCategories}}{{if .Name}}
 
-   {{.Name}}:{{range .VisibleCommands}}
-     {{join .Names ", "}}{{"\t"}}{{.Usage}}{{end}}{{else}}{{template "visibleCommandTemplate" .}}{{end}}{{end}}`
+   {{.Name}}:{{ $cv := offsetCommands .VisibleCommands 7}}{{range .VisibleCommands}}
+     {{$s := join .Names ", "}}{{$s}}{{ $sp := subtract $cv (offset $s 5) }}{{ indent $sp ""}}{{wrap .Usage $cv}}{{end}}{{else}}{{template "visibleCommandTemplate" .}}{{end}}{{end}}`
 
-var visibleFlagCategoryTemplate = `{{range .VisibleFlagCategories}}
+var visibleFlagCategoryTemplate = `{{range $ci, $c := .VisibleFlagCategories}}{{if $ci}}
+{{end}}
    {{if .Name}}{{.Name}}
 
-   {{end}}{{$flglen := len .Flags}}{{range $i, $e := .Flags}}{{if eq (subtract $flglen $i) 1}}{{$e}}
-{{else}}{{$e}}
-   {{end}}{{end}}{{end}}`
+   {{end}}{{range $i, $e := .Flags}}{{if $i}}
+   {{end}}{{hangingIndent $e.String 6}}{{end}}{{end}}`
 
 var visibleFlagTemplate = `{{range $i, $e := .VisibleFlags}}
    {{wrap $e.String 6}}{{end}}`

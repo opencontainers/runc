@@ -37,17 +37,17 @@ func unquoteUsage(usage string) (string, string) {
 
 func prefixedNames(names []string, placeholder string) string {
 	var prefixed strings.Builder
-	for i, name := range names {
+	for _, name := range names {
 		if name == "" {
 			continue
+		}
+		if prefixed.Len() > 0 {
+			prefixed.WriteString(", ")
 		}
 
 		prefixed.WriteString(prefixFor(name) + name)
 		if placeholder != "" {
 			prefixed.WriteString(" " + placeholder)
-		}
-		if i < len(names)-1 {
-			prefixed.WriteString(", ")
 		}
 	}
 	return prefixed.String()
@@ -71,6 +71,11 @@ func withEnvHint(envVars []string, str string) string {
 	} else {
 		envText = envFormat(envVars, "%", "%, %", "%")
 	}
+	// A flag with no usage text: the hint starts the usage column, so it
+	// must not add a space in front of it.
+	if strings.HasSuffix(str, "\t") {
+		envText = strings.TrimPrefix(envText, " ")
+	}
 	return str + envText
 }
 
@@ -86,6 +91,8 @@ func formatDefault(format string) string {
 	return " (default: " + format + ")"
 }
 
+func (f *FlagBase[T, C, V]) onlyOnce() bool { return f.OnlyOnce }
+
 func stringifyFlag(f Flag) string {
 	// enforce DocGeneration interface on flags to avoid reflection
 	df, ok := f.(DocGenerationFlag)
@@ -93,9 +100,9 @@ func stringifyFlag(f Flag) string {
 		return ""
 	}
 	placeholder, usage := unquoteUsage(df.GetUsage())
-	needsPlaceholder := df.TakesValue()
-	// if needsPlaceholder is true, placeholder is empty
-	if needsPlaceholder && placeholder == "" {
+	if !df.TakesValue() {
+		placeholder = ""
+	} else if placeholder == "" {
 		// try to get type from flag
 		if tname := df.TypeName(); tname != "" {
 			placeholder = tname
@@ -119,11 +126,12 @@ func stringifyFlag(f Flag) string {
 
 	usageWithDefault := strings.TrimSpace(usage + defaultValueString)
 
-	pn := prefixedNames(f.Names(), placeholder)
+	pn := FlagNamePrefixer(f.Names(), placeholder)
 	sliceFlag, ok := f.(DocGenerationMultiValueFlag)
-	if ok && sliceFlag.IsMultiValueFlag() {
+	once, restricted := f.(interface{ onlyOnce() bool })
+	if ok && sliceFlag.IsMultiValueFlag() && (!restricted || !once.onlyOnce()) {
 		pn = pn + " [ " + pn + " ]"
 	}
 
-	return withEnvHint(df.GetEnvVars(), fmt.Sprintf("%s\t%s", pn, usageWithDefault))
+	return FlagEnvHinter(df.GetEnvVars(), fmt.Sprintf("%s\t%s", pn, usageWithDefault))
 }

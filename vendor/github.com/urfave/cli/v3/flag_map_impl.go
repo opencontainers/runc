@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -19,9 +21,7 @@ type MapBase[T any, C any, VC ValueCreator[T, C]] struct {
 
 func (i MapBase[T, C, VC]) Create(val map[string]T, p *map[string]T, c C) Value {
 	*p = map[string]T{}
-	for k, v := range val {
-		(*p)[k] = v
-	}
+	maps.Copy(*p, val)
 	var t T
 	np := new(T)
 	var vc VC
@@ -40,8 +40,12 @@ func (i MapBase[T, C, VC]) Create(val map[string]T, p *map[string]T, c C) Value 
 
 // NewMapBase makes a *MapBase with default values
 func NewMapBase[T any, C any, VC ValueCreator[T, C]](defaults map[string]T) *MapBase[T, C, VC] {
+	var t T
+	var c C
+	var vc VC
 	return &MapBase[T, C, VC]{
-		dict: &defaults,
+		dict:  &defaults,
+		value: vc.Create(t, new(T), c),
 	}
 }
 
@@ -59,23 +63,27 @@ func (i *MapBase[T, C, VC]) setMultiValueParsingConfig(c multiValueParsingConfig
 
 // Set parses the value and appends it to the list of values
 func (i *MapBase[T, C, VC]) Set(value string) error {
-	if !i.hasBeenSet {
-		*i.dict = map[string]T{}
-		i.hasBeenSet = true
+	if i.dict == nil {
+		// The zero value has no destination or element parser yet.
+		empty := NewMapBase[T, C, VC](map[string]T{})
+		i.dict, i.value = empty.dict, empty.value
 	}
 
-	if strings.HasPrefix(value, slPfx) {
-		// Deserializing assumes overwrite
-		_ = json.Unmarshal([]byte(strings.Replace(value, slPfx, "", 1)), &i.dict)
+	if s, ok := strings.CutPrefix(value, slPfx()); ok {
+		// Deserializing assumes overwrite: decode into a temporary map so
+		// malformed input is rejected and keys absent from the serialized
+		// value do not linger, then assign through the destination pointer.
+		var tmp map[string]T
+		if err := json.Unmarshal([]byte(s), &tmp); err != nil {
+			return fmt.Errorf("could not parse serialized map value %q: %w", s, err)
+		}
+		*i.dict = tmp
 		i.hasBeenSet = true
 		return nil
 	}
 
 	mvc := &i.multiValueConfig
-	keyValueSeparator := mvc.MapFlagKeyValueSeparator
-	if len(keyValueSeparator) == 0 {
-		keyValueSeparator = defaultMapFlagKeyValueSeparator
-	}
+	keyValueSeparator := mvc.mapKeyValueSeparator()
 
 	tracef(
 		"splitting map value '%s', keyValueSeparator '%s', slice separator '%s', disable separator:%v",
@@ -84,6 +92,8 @@ func (i *MapBase[T, C, VC]) Set(value string) error {
 		mvc.SliceFlagSeparator,
 		mvc.DisableSliceFlagSeparator,
 	)
+	// Don't change the destination until every pair has parsed successfully.
+	parsed := map[string]T{}
 	for _, item := range flagSplitMultiValues(value, mvc.SliceFlagSeparator, mvc.DisableSliceFlagSeparator) {
 		key, value, ok := strings.Cut(item, keyValueSeparator)
 		if !ok {
@@ -95,17 +105,22 @@ func (i *MapBase[T, C, VC]) Set(value string) error {
 		if err := i.value.Set(value); err != nil {
 			return err
 		}
-		(*i.dict)[key] = i.value.Get().(T)
+		parsed[key] = i.value.Get().(T)
 	}
 
+	if !i.hasBeenSet || *i.dict == nil {
+		*i.dict = parsed
+	} else {
+		maps.Copy(*i.dict, parsed)
+	}
+	i.hasBeenSet = true
 	return nil
 }
 
 // String returns a readable representation of this value (for usage defaults)
 func (i *MapBase[T, C, VC]) String() string {
 	v := i.Value()
-	var t T
-	if reflect.TypeOf(t).Kind() == reflect.String {
+	if reflect.TypeFor[T]().Kind() == reflect.String {
 		return fmt.Sprintf("%v", v)
 	}
 	return fmt.Sprintf("%T{%s}", v, i.ToString(v))
@@ -114,7 +129,7 @@ func (i *MapBase[T, C, VC]) String() string {
 // Serialize allows MapBase to fulfill Serializer
 func (i *MapBase[T, C, VC]) Serialize() string {
 	jsonBytes, _ := json.Marshal(i.dict)
-	return fmt.Sprintf("%s%s", slPfx, string(jsonBytes))
+	return fmt.Sprintf("%s%s", slPfx(), string(jsonBytes))
 }
 
 // Value returns the mapping of values set by this flag
@@ -127,14 +142,20 @@ func (i *MapBase[T, C, VC]) Value() map[string]T {
 
 // Get returns the mapping of values set by this flag
 func (i *MapBase[T, C, VC]) Get() any {
-	return *i.dict
+	return i.Value()
 }
 
 func (i MapBase[T, C, VC]) ToString(t map[string]T) string {
 	var defaultVals []string
 	var vc VC
+	toString := vc.ToString
+	// The element value was created with the flag's Config (e.g. IntegerConfig.Base)
+	if cv, ok := i.value.(interface{ ToString(T) string }); ok {
+		toString = cv.ToString
+	}
 	for _, k := range sortedKeys(t) {
-		defaultVals = append(defaultVals, k+defaultMapFlagKeyValueSeparator+vc.ToString(t[k]))
+		// quote an empty value like the other string values
+		defaultVals = append(defaultVals, k+i.multiValueConfig.mapKeyValueSeparator()+cmp.Or(toString(t[k]), `""`))
 	}
 	return strings.Join(defaultVals, ", ")
 }
@@ -144,6 +165,6 @@ func sortedKeys[T any](dict map[string]T) []string {
 	for k := range dict {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }

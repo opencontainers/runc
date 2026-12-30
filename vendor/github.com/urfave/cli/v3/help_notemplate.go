@@ -11,9 +11,6 @@ import (
 	"text/tabwriter"
 )
 
-// templatesSupported is true unless built with the urfave_cli_no_template tag.
-const templatesSupported = false
-
 // With urfave_cli_no_template tag, templates are not used, and these are
 // only used to tell which help is requested.
 const (
@@ -95,9 +92,9 @@ func (h *helpRenderer) root() {
 	if c.UsageText != "" {
 		h.WriteString(h.wrap(c.UsageText, 3))
 	} else {
-		h.WriteString(c.FullName() + " ")
+		h.WriteString(c.FullName())
 		if len(c.VisibleFlags()) > 0 {
-			h.WriteString("[global options]")
+			h.WriteString(" [global options]")
 		}
 		if len(c.VisibleCommands()) > 0 {
 			h.WriteString(" [command [command options]]")
@@ -151,9 +148,9 @@ func (h *helpRenderer) subcommand() {
 	}
 	h.category()
 	h.description()
-	if cmds := c.VisibleCommands(); len(cmds) > 0 {
+	if len(c.VisibleCommands()) > 0 {
 		h.WriteString("\n\nCOMMANDS:")
-		h.visibleCommands(cmds)
+		h.visibleCommandCategories()
 	}
 	h.flags("OPTIONS:")
 	h.persistentFlags()
@@ -187,9 +184,8 @@ func (h *helpRenderer) usage() {
 		h.WriteString(" " + c.ArgsUsage)
 	} else if len(c.Arguments) > 0 {
 		// argsTemplate.
-		h.WriteString(" ")
 		for _, arg := range c.Arguments {
-			h.WriteString(arg.Usage() + " ")
+			h.WriteString(" " + arg.Usage())
 		}
 	}
 }
@@ -239,8 +235,11 @@ func (h *helpRenderer) visibleCommandCategories() {
 			continue
 		}
 		h.WriteString("\n\n   " + cat.Name() + ":")
-		for _, cmd := range cat.VisibleCommands() {
-			h.WriteString("\n     " + strings.Join(cmd.Names(), ", ") + "\t" + cmd.Usage)
+		cmds := cat.VisibleCommands()
+		cv := offsetCommands(cmds, 7)
+		for _, cmd := range cmds {
+			s := strings.Join(cmd.Names(), ", ")
+			h.WriteString("\n     " + s + indent(subtract(cv, offset(s, 5)), "") + h.wrap(cmd.Usage, cv))
 		}
 	}
 }
@@ -259,19 +258,19 @@ func (h *helpRenderer) visibleCommands(cmds []*Command) {
 func (h *helpRenderer) flags(title string) {
 	if cats := h.cmd.VisibleFlagCategories(); len(cats) > 0 {
 		h.WriteString("\n\n" + title)
-		for _, cat := range cats {
+		for ci, cat := range cats {
+			if ci > 0 {
+				h.WriteString("\n")
+			}
 			h.WriteString("\n   ")
 			if cat.Name() != "" {
 				h.WriteString(cat.Name() + "\n\n   ")
 			}
-			flags := cat.Flags()
-			for i, f := range flags {
-				h.WriteString(printableValue(f))
-				if i == len(flags)-1 {
-					h.WriteString("\n")
-				} else {
+			for i, f := range cat.Flags() {
+				if i > 0 {
 					h.WriteString("\n   ")
 				}
+				h.WriteString(hangingIndent(f.String(), 6))
 			}
 		}
 	} else if flags := h.cmd.VisibleFlags(); len(flags) > 0 {
