@@ -285,23 +285,26 @@ func findLastSyscalls(config *configs.Seccomp) (lastSyscallMap, error) {
 		}
 
 		// Find the largest syscall in the filter for this architecture.
-		var largestSyscall libseccomp.ScmpSyscall
+		largestSyscall := libseccomp.ScmpSyscall(-1)
 		for _, rule := range config.Syscalls {
 			sysno, err := libseccomp.GetSyscallFromNameByArch(rule.Name, arch)
-			if err != nil {
-				// Ignore unknown syscalls.
+			if err != nil || sysno < 0 {
+				// Ignore unknown and pseudo syscalls (__PNR_*).
 				continue
 			}
 			if sysno > largestSyscall {
 				largestSyscall = sysno
 			}
 		}
-		if largestSyscall != 0 {
+		if largestSyscall >= 0 {
 			logrus.Debugf("seccomp: largest syscall number for arch %v is %v", arch, largestSyscall)
 			lastSyscalls[auditArch][arch] = largestSyscall
 		} else {
 			logrus.Warnf("could not find any syscalls for arch %v", arch)
 			delete(lastSyscalls[auditArch], arch)
+			if len(lastSyscalls[auditArch]) == 0 {
+				delete(lastSyscalls, auditArch)
+			}
 		}
 	}
 	return lastSyscalls, nil
@@ -526,6 +529,10 @@ func generateEnosysStub(lastSyscalls lastSyscallMap) ([]bpf.Instruction, error) 
 		archJumpTable[auditArch] = uint32(len(programTail))
 	}
 
+	if len(archJumpTable) == 0 {
+		return nil, nil
+	}
+
 	// Add a dummy "jump to filter" for any architecture we might miss below.
 	// Such architectures will probably get the BadArch action of the filter
 	// regardless.
@@ -543,7 +550,7 @@ func generateEnosysStub(lastSyscalls lastSyscallMap) ([]bpf.Instruction, error) 
 	//       architectures based on how large the jumps are going to be, or
 	//       re-sort the candidate architectures each time to make sure that we
 	//       pick the largest jump which is going to be smaller than 255.
-	for auditArch := range lastSyscalls {
+	for auditArch := range archJumpTable {
 		// We jump forwards but the jump table is calculated from the *END*.
 		jump := uint32(len(programTail)) - archJumpTable[auditArch]
 

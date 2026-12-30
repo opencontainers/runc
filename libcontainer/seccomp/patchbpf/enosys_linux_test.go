@@ -340,3 +340,62 @@ func TestDisassembleHugeFilterDoesNotHang(t *testing.T) {
 
 	// if we exit, we did not hang
 }
+
+func TestEnosysStub_SyscallZeroAndEmpty(t *testing.T) {
+	t.Run("syscall_zero_only", func(t *testing.T) {
+		cfg := fakeConfig(configs.Errno, []string{"read"}, []string{"amd64"})
+		filter, _ := mockFilter(t, cfg)
+
+		amd64Arch, err := scmpArchToAuditArch(libseccomp.ArchAMD64)
+		if err != nil {
+			t.Fatalf("scmpArchToAuditArch: %v", err)
+		}
+
+		// read (syscall 0 on amd64) must fall through to the filter.
+		rawRet, err := filter.Run(mockSyscallPayload(t, 0, amd64Arch))
+		if err != nil {
+			t.Fatalf("filter.Run(read): %v", err)
+		}
+		if uint32(rawRet) != retFallthrough {
+			t.Errorf("read(0): got %#x, want %#x", uint32(rawRet), retFallthrough)
+		}
+
+		// Syscalls above 0 must return -ENOSYS.
+		for _, sysno := range []libseccomp.ScmpSyscall{1, 1000} {
+			rawRet, err := filter.Run(mockSyscallPayload(t, sysno, amd64Arch))
+			if err != nil {
+				t.Fatalf("filter.Run(%d): %v", sysno, err)
+			}
+			if uint32(rawRet) != retErrnoEnosys {
+				t.Errorf("syscall(%d): got %#x, want %#x", sysno, uint32(rawRet), retErrnoEnosys)
+			}
+		}
+	})
+
+	t.Run("empty_syscalls_skips_dead_stub", func(t *testing.T) {
+		cfg := fakeConfig(configs.Errno, nil, []string{"amd64"})
+		patch, err := generatePatch(cfg)
+		if err != nil {
+			t.Fatalf("generatePatch: %v", err)
+		}
+		if len(patch) != 0 {
+			t.Fatalf("expected empty patch for config with no syscalls, got %d instructions: %v", len(patch), patch)
+		}
+	})
+
+	t.Run("pseudo_syscalls_ignored", func(t *testing.T) {
+		// "open" resolves to a negative libseccomp pseudo-syscall (__PNR_open) on arm64.
+		cfg := fakeConfig(configs.Errno, []string{"open"}, []string{"arm64"})
+		lastSyscalls, err := findLastSyscalls(cfg)
+		if err != nil {
+			t.Fatalf("findLastSyscalls: %v", err)
+		}
+		arm64Arch, err := scmpArchToAuditArch(libseccomp.ArchARM64)
+		if err != nil {
+			t.Fatalf("scmpArchToAuditArch: %v", err)
+		}
+		if _, ok := lastSyscalls[arm64Arch]; ok {
+			t.Fatalf("expected arm64 entry to be omitted for pseudo-syscall only, got %v", lastSyscalls[arm64Arch])
+		}
+	})
+}
