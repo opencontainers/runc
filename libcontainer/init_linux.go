@@ -681,6 +681,8 @@ func setupPersonality(config *configs.Config) error {
 
 // signalAllProcesses freezes then iterates over all the processes inside the
 // manager's cgroups sending the signal s to them.
+// It returns ErrCgroupNotExist if the cgroup does not exist, or is removed in
+// the meantime.
 func signalAllProcesses(m cgroups.Manager, s unix.Signal) error {
 	if !m.Exists() {
 		return ErrCgroupNotExist
@@ -689,6 +691,12 @@ func signalAllProcesses(m cgroups.Manager, s unix.Signal) error {
 	if s == unix.SIGKILL {
 		if p := m.Path(""); p != "" { // Either cgroup v2 or hybrid.
 			err := cgroups.WriteFile(p, "cgroup.kill", "1")
+			if errors.Is(err, unix.ENODEV) {
+				// The cgroup was removed after the file was opened. Unlike
+				// regular files, cgroupfs returns ENODEV if the cgroup is
+				// already gone.
+				return ErrCgroupNotExist
+			}
 			if err == nil || !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
@@ -703,6 +711,11 @@ func signalAllProcesses(m cgroups.Manager, s unix.Signal) error {
 	if err != nil {
 		if err := m.Freeze(cgroups.Thawed); err != nil {
 			logrus.Warn(err)
+		}
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENODEV) {
+			// GetAllPids failed because the cgroup was removed (e.g. by
+			// systemd) after the m.Exists check.
+			return ErrCgroupNotExist
 		}
 		return err
 	}
