@@ -618,7 +618,9 @@ func CreateLibcontainerConfig(opts *CreateOpts) (*configs.Config, error) {
 		}
 
 	}
-	createHooks(spec, config)
+	if err := createHooks(spec, config); err != nil {
+		return nil, err
+	}
 	config.Version = specs.Version
 	return config, nil
 }
@@ -1276,45 +1278,48 @@ func SetupSeccomp(config *specs.LinuxSeccomp) (*configs.Seccomp, error) {
 	return newConfig, nil
 }
 
-func createHooks(rspec *specs.Spec, config *configs.Config) {
+func createHooks(rspec *specs.Spec, config *configs.Config) error {
 	config.Hooks = configs.Hooks{}
-	if rspec.Hooks != nil {
-		for _, h := range rspec.Hooks.Prestart { //nolint:staticcheck // Ignore SA1019. Need to keep deprecated package for compatibility.
-			cmd := createCommandHook(h)
-			config.Hooks[configs.Prestart] = append(config.Hooks[configs.Prestart], configs.NewCommandHook(cmd))
-		}
-		for _, h := range rspec.Hooks.CreateRuntime {
-			cmd := createCommandHook(h)
-			config.Hooks[configs.CreateRuntime] = append(config.Hooks[configs.CreateRuntime], configs.NewCommandHook(cmd))
-		}
-		for _, h := range rspec.Hooks.CreateContainer {
-			cmd := createCommandHook(h)
-			config.Hooks[configs.CreateContainer] = append(config.Hooks[configs.CreateContainer], configs.NewCommandHook(cmd))
-		}
-		for _, h := range rspec.Hooks.StartContainer {
-			cmd := createCommandHook(h)
-			config.Hooks[configs.StartContainer] = append(config.Hooks[configs.StartContainer], configs.NewCommandHook(cmd))
-		}
-		for _, h := range rspec.Hooks.Poststart {
-			cmd := createCommandHook(h)
-			config.Hooks[configs.Poststart] = append(config.Hooks[configs.Poststart], configs.NewCommandHook(cmd))
-		}
-		for _, h := range rspec.Hooks.Poststop {
-			cmd := createCommandHook(h)
-			config.Hooks[configs.Poststop] = append(config.Hooks[configs.Poststop], configs.NewCommandHook(cmd))
+	if rspec.Hooks == nil {
+		return nil
+	}
+	prestart := rspec.Hooks.Prestart //nolint:staticcheck // Ignore SA1019. Need to keep deprecated package for compatibility.
+	groups := []struct {
+		name  configs.HookName
+		hooks []specs.Hook
+	}{
+		{configs.Prestart, prestart},
+		{configs.CreateRuntime, rspec.Hooks.CreateRuntime},
+		{configs.CreateContainer, rspec.Hooks.CreateContainer},
+		{configs.StartContainer, rspec.Hooks.StartContainer},
+		{configs.Poststart, rspec.Hooks.Poststart},
+		{configs.Poststop, rspec.Hooks.Poststop},
+	}
+	for _, g := range groups {
+		for i, h := range g.hooks {
+			cmd, err := createCommandHook(h)
+			if err != nil {
+				return fmt.Errorf("%s hook #%d: %w", g.name, i, err)
+			}
+			config.Hooks[g.name] = append(config.Hooks[g.name], configs.NewCommandHook(cmd))
 		}
 	}
+	return nil
 }
 
-func createCommandHook(h specs.Hook) *configs.Command {
+func createCommandHook(h specs.Hook) (*configs.Command, error) {
 	cmd := &configs.Command{
 		Path: h.Path,
 		Args: h.Args,
 		Env:  h.Env,
 	}
-	if h.Timeout != nil {
-		d := time.Duration(*h.Timeout) * time.Second
-		cmd.Timeout = &d
+	if h.Timeout == nil {
+		return cmd, nil
 	}
-	return cmd
+	if *h.Timeout <= 0 {
+		return nil, fmt.Errorf("hook timeout must be greater than zero")
+	}
+	d := time.Duration(*h.Timeout) * time.Second
+	cmd.Timeout = &d
+	return cmd, nil
 }
