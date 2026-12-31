@@ -679,18 +679,42 @@ func setupPersonality(config *configs.Config) error {
 	return linux.SetLinuxPersonality(config.Personality.Domain)
 }
 
+// isCgroupRemovedErr tells whether the error returned from an operation on
+// a cgroup file may mean the cgroup was removed.
+func isCgroupRemovedErr(err error) bool {
+	// ENODEV is returned by cgroupfs when a file was opened
+	// before its cgroup was removed.
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENODEV)
+}
+
 // signalAllProcesses freezes then iterates over all the processes inside the
 // manager's cgroups sending the signal s to them.
-func signalAllProcesses(m cgroups.Manager, s unix.Signal) error {
+//
+// If the cgroup does not exist (or is removed in the process), it returns
+// ErrCgroupNotExist.
+func signalAllProcesses(m cgroups.Manager, s unix.Signal) (retErr error) {
 	if !m.Exists() {
 		return ErrCgroupNotExist
 	}
+	// The check above is not sufficient, as the cgroup can be removed at
+	// any moment (e.g. by systemd once the container init is gone), so
+	// check again upon getting an error.
+	defer func() {
+		if retErr != nil && isCgroupRemovedErr(retErr) && !m.Exists() {
+			retErr = ErrCgroupNotExist
+		}
+	}()
 	// Use cgroup.kill, if available.
 	if s == unix.SIGKILL {
 		if p := m.Path(""); p != "" { // Either cgroup v2 or hybrid.
 			err := cgroups.WriteFile(p, "cgroup.kill", "1")
 			if err == nil || !errors.Is(err, os.ErrNotExist) {
 				return err
+			}
+			// Either there is no cgroup.kill (kernel < 5.14),
+			// or the cgroup itself is gone.
+			if !m.Exists() {
+				return ErrCgroupNotExist
 			}
 			// Fallback to old implementation.
 		}

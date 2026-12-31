@@ -116,7 +116,7 @@ func (c *Container) ignoreCgroupError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, os.ErrNotExist) && !c.hasInit() && !c.cgroupManager.Exists() {
+	if isCgroupRemovedErr(err) && !c.hasInit() && !c.cgroupManager.Exists() {
 		return nil
 	}
 	return err
