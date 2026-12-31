@@ -681,7 +681,7 @@ func setupPersonality(config *configs.Config) error {
 
 // signalAllProcesses freezes then iterates over all the processes inside the
 // manager's cgroups sending the signal s to them.
-func signalAllProcesses(m cgroups.Manager, s unix.Signal) error {
+func signalAllProcesses(m cgroups.Manager, s unix.Signal) error { //nolint:unparam // s is always unix.SIGKILL for now, kept for future use
 	if !m.Exists() {
 		return ErrCgroupNotExist
 	}
@@ -689,7 +689,15 @@ func signalAllProcesses(m cgroups.Manager, s unix.Signal) error {
 	if s == unix.SIGKILL {
 		if p := m.Path(""); p != "" { // Either cgroup v2 or hybrid.
 			err := cgroups.WriteFile(p, "cgroup.kill", "1")
-			if err == nil || !errors.Is(err, os.ErrNotExist) {
+			switch {
+			case err == nil:
+				return nil
+			case errors.Is(err, unix.ENODEV):
+				// The cgroup may be removed after the file was opened but
+				// before it was written, in which case kernfs returns ENODEV
+				// (the same race as ENOENT below).
+				return ErrCgroupNotExist
+			case !errors.Is(err, os.ErrNotExist):
 				return err
 			}
 			// Fallback to old implementation.
@@ -703,6 +711,14 @@ func signalAllProcesses(m cgroups.Manager, s unix.Signal) error {
 	if err != nil {
 		if err := m.Freeze(cgroups.Thawed); err != nil {
 			logrus.Warn(err)
+		}
+		// The cgroup may be removed concurrently (e.g. by systemd GCing the
+		// scope once the last process exits), which is the same as it not
+		// existing in the first place. Depending on whether the removal
+		// happened before open or during the read, the error is ENOENT or
+		// ENODEV (kernfs returns ENODEV for a deactivated node).
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENODEV) {
+			return ErrCgroupNotExist
 		}
 		return err
 	}
