@@ -1160,6 +1160,11 @@ func TestDevValidName(t *testing.T) {
 		{name: "dev/null", valid: false},
 		{name: "valid:name", valid: false},
 		{name: "valid name", valid: false},
+		{name: "valid\tname", valid: false},
+		{name: "valid\nname", valid: false},
+		{name: "valid\vname", valid: false},
+		{name: "valid\fname", valid: false},
+		{name: "valid\rname", valid: false},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

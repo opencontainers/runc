@@ -89,7 +89,11 @@ func devValidName(name string) bool {
 	if name == "." || name == ".." {
 		return false
 	}
-	if strings.ContainsAny(name, "/: ") {
+	// Reject '/', ':', and any whitespace, matching the kernel's
+	// dev_valid_name(), which rejects '/', ':', and every isspace()
+	// character (space, tab, newline, vertical tab, form feed, carriage
+	// return). Previously only a literal space was rejected here.
+	if strings.ContainsAny(name, "/: \t\n\v\f\r") {
 		return false
 	}
 	return true
